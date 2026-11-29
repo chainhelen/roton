@@ -18,18 +18,22 @@
 
 > 名称取自朗道超流理论中的准粒子 *roton（旋子）*——寓意 Token 在统一内存中零阻力高速流动。
 
-## 为什么做 `roton`？
+## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
 
-| 核心目标 | `roton` 的设计思路 |
-|---|---|
-| **榨干 M5 新硬件，同时全系兼容 M1–M4** | 启动时自动能力探测：macOS 26+ 走 Metal 4 / MPP `matmul2d`（支持原生 `int4b`/`uint4b` 硬件张量算子），旧系统与旧芯片自动走 Metal 3 `simdgroup_matrix`。 |
-| **极简纯 Rust 单二进制** | 零外部重型依赖，仅靠 Apple Command Line Tools 数秒编完；没有 Python 环境冲突与版本地狱。 |
-| **面向 MoE 与 Coding Agent 场景** | 重点打磨 Qwen3.6、LFM2.5、GLM-5.x MoE（KDA + DSA + MTP），并规划**在线专家热度画像与个人领域一键剪枝**，让百 GB 级 MoE 裁成 24–36 GB 装进个人 Mac 内存全速运行。 |
-| **多台 Mac 异构雷电互联（v2.0）** | 支持 M5 + M4 + M3 混合雷电线直连，按每台机器实测内存与算力动态按权切分层与专家。 |
+### 端到端真实模型推理（`roton run`，真实 GGUF 权重）
 
-## 实测算子性能（Apple M5 Pro · Apple10 · macOS 26）
+在 Apple M5 Pro（48 GiB 统一内存）上通过零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy` 与单 Command Buffer 逐 Token 执行实测：
 
-在本地通过 `cargo run --release -- bench` 实测（FP16 → FP32 GEMM，运行时编译 MSL，结果与 CPU FP32 参考实现逐元素校验）：
+```bash
+./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
+  "The capital of France is" --max-tokens 64 --max-ctx 256
+```
+
+| 模型 | 量化格式 | Prompt | 输出开头 | Prefill | Decode |
+|---|---|---:|---|---:|---:|
+| **SmolLM2-135M-Instruct**（`bartowski/SmolLM2-135M-Instruct-GGUF`） | `Q8_0`（138 MB） | 5 tok | `" Paris."`（共 64 tok） | **134.0 tok/s** | **353.3 tok/s** |
+
+### 算子微基准（`roton bench`，运行时编译 MSL + CPU 参考校验）
 
 | 计算阶段 / 算子路径 | 规模 | GPU 耗时 | 实测算力 / 带宽 | 加速比 | 精度校验 |
 |---|---|---:|---:|---:|---:|
@@ -38,6 +42,44 @@
 | **Prefill · Metal 4 / MPP W8A16 (`half × int8`)** | 2048 × 2048 × 2048 | **1.07 ms** | **16.12 TFLOPS** | **3.83×** | `< 1e-2` |
 | Decode · `Q8_0` GEMV（零拷贝统一内存） | 14336 × 4096 | 0.398 ms | **156.9 GB/s** | — | `< 1e-4` |
 | **Decode · `Q4_0` GEMV（零拷贝统一内存）** | 14336 × 4096 | **0.138 ms** | **239.8 GB/s** | — | `< 1e-4` |
+
+## 快速开始
+
+环境要求：Apple Silicon Mac、Rust（`rustup`）、Apple Command Line Tools（`xcode-select --install`）。
+
+```bash
+git clone https://github.com/chainhelen/roton
+cd roton
+cargo build --release
+
+# 1. 探测当前 Mac 的 GPU 架构代际、统一内存常驻上限与 Metal 4 / MPP 状态
+./target/release/roton info
+
+# 2. 下载 SmolLM2-135M-Instruct Q8_0 GGUF（138 MB）并运行端到端 Metal 推理
+curl -L -o SmolLM2-135M-Instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
+./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
+  "The capital of France is" --max-tokens 64 --max-ctx 256
+
+# 3. 直接在本机 GPU 上对比 Metal 3 与 Metal 4 / MPP 矩阵乘及量化 GEMV 带宽
+./target/release/roton bench 2048 2048 2048
+
+# 4. 解析任意 GGUF v2/v3 权重或查看 MoE 内存适配规划
+./target/release/roton inspect SmolLM2-135M-Instruct-Q8_0.gguf
+./target/release/roton plan
+```
+
+## 当前支持范围与限制（`v0.2.0`）
+
+- **已验证可端到端运行（`roton run`）**：
+  - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
+  - 已支持的矩阵权重量化类型：`Q8_0`、`Q4_0`、`Q4_K`、`Q6_K`、`F16`、`F32`（RMSNorm 权重为 `F32`）。
+  - 支持零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy`、内置 GGUF BPE / SentencePiece 分词器及单 Command Buffer 逐 Token GPU 执行。
+- **当前限制**：
+  - **仅支持 Greedy（贪心）解码**（温度采样与 top-p 采样尚未接入 `roton run`）。
+  - **Prompt Prefill 为逐 Token 串行执行**（批处理 Metal 4 / MPP Prefill 在后续里程碑实现）。
+  - **尚未实现 `Q5_0` / `Q5_K` 算子**：在非 256 对齐维度上可能回退为 `Q5_0` 的混合 `Q4_K_M` 权重暂不支持（当前请优先使用 `Q8_0`、`Q4_0` 或 `F16`）。
+  - **Qwen、MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器与 OpenAI/Anthropic HTTP 服务仍在路线图阶段，尚未在 `roton run` 中开放。
 
 ## 硬件自动分流
 
@@ -48,28 +90,14 @@ roton 启动探测 (MTLDevice + NSProcessInfo)
   └── macOS 13–15（全系 M 芯片）    ──▶ Metal 3 `simdgroup_matrix` 通用回退路径
 ```
 
-## 快速开始
-
-环境要求：Apple Silicon Mac、Rust（`rustup`）、Apple Command Line Tools（`xcode-select --install`）。
-
-```bash
-git clone https://github.com/chainhelen/roton
-cd roton
-
-# 1. 探测当前 Mac 的 GPU 架构代际、统一内存常驻上限与 Metal 4 / MPP 状态
-cargo run --release -- info
-
-# 2. 评估主流 MoE 模型在当前机器内存下是全内存运行还是流式运行
-cargo run --release -- plan
-
-# 3. 直接在本机 GPU 上对比 Metal 3 与 Metal 4 / MPP 矩阵乘性能
-cargo run --release -- bench 2048 2048 2048
-
-# 4. 解析任意 GGUF v2/v3 权重文件的元数据与张量布局
-cargo run --release -- inspect /path/to/model.gguf
-```
-
 ## 架构与路线图
+
+```text
+crates/
+├── roton-core/      # GGUF v2/v3 零拷贝 mmap 加载、BPE/SentencePiece 分词器、量化布局与内存规划
+├── roton-metal/     # 持久化 Metal 3 & Metal 4/MPP 引擎、GPU 算子与 GgufRunner
+└── roton-cli/       # 单二进制 `roton` CLI（`info`、`plan`、`bench`、`inspect`、`run`）
+```
 
 完整系统设计请查看 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**，分阶段开发里程碑请查看 **[docs/ROADMAP.md](docs/ROADMAP.md)**。
 

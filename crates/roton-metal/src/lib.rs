@@ -1,9 +1,13 @@
 #[cfg(target_os = "macos")]
+pub mod gguf_runner;
+#[cfg(target_os = "macos")]
 pub mod transformer;
 
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::slice;
+
+use roton_core::quant::GgmlType;
 
 const SHADER_OPS: &str = include_str!("../shaders/ops.metal");
 const SHADER_METAL3: &str = include_str!("../shaders/gemm_metal3.metal");
@@ -33,6 +37,48 @@ impl fmt::Display for BackendPath {
 pub enum QuantGemvKind {
     Q8_0,
     Q4_0,
+    Q4K,
+    Q6K,
+    F16,
+    F32,
+}
+
+impl QuantGemvKind {
+    pub fn from_ggml_type(dtype: GgmlType) -> Option<Self> {
+        match dtype {
+            GgmlType::Q8_0 => Some(Self::Q8_0),
+            GgmlType::Q4_0 => Some(Self::Q4_0),
+            GgmlType::Q4K => Some(Self::Q4K),
+            GgmlType::Q6K => Some(Self::Q6K),
+            GgmlType::F16 => Some(Self::F16),
+            GgmlType::F32 => Some(Self::F32),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> i32 {
+        match self {
+            Self::Q8_0 => 0,
+            Self::Q4_0 => 1,
+            Self::Q4K => 2,
+            Self::Q6K => 3,
+            Self::F16 => 4,
+            Self::F32 => 5,
+        }
+    }
+
+    fn bytes_for_matrix(self, out_dim: u32, in_dim: u32) -> f64 {
+        let out = out_dim as f64;
+        let inp = in_dim as f64;
+        match self {
+            Self::Q8_0 => out * (inp / 32.0) * 34.0,
+            Self::Q4_0 => out * (inp / 32.0) * 18.0,
+            Self::Q4K => out * (inp / 256.0) * 144.0,
+            Self::Q6K => out * (inp / 256.0) * 210.0,
+            Self::F16 => out * inp * 2.0,
+            Self::F32 => out * inp * 4.0,
+        }
+    }
 }
 
 impl fmt::Display for QuantGemvKind {
@@ -40,6 +86,10 @@ impl fmt::Display for QuantGemvKind {
         match self {
             Self::Q8_0 => write!(f, "Q8_0"),
             Self::Q4_0 => write!(f, "Q4_0"),
+            Self::Q4K => write!(f, "Q4_K"),
+            Self::Q6K => write!(f, "Q6_K"),
+            Self::F16 => write!(f, "F16"),
+            Self::F32 => write!(f, "F32"),
         }
     }
 }
@@ -111,12 +161,26 @@ pub struct GemvBenchReport {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct RmsNormConfig {
+    pub n_rows: u32,
+    pub dim: u32,
+    pub eps: f32,
+    pub w_byte_offset: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct GqaConfig {
     pub n_heads: u32,
     pub n_kv_heads: u32,
     pub head_dim: u32,
     pub seq_len: u32,
     pub scale: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BatchTiming {
+    pub gpu_ms: f64,
+    pub wall_ms: f64,
 }
 
 #[cfg(target_os = "macos")]
@@ -162,6 +226,9 @@ mod ffi {
         ) -> *mut RotonMetalCtx;
         pub fn roton_ctx_destroy(ctx: *mut RotonMetalCtx);
 
+        pub fn roton_batch_begin(ctx: *mut RotonMetalCtx) -> i32;
+        pub fn roton_batch_commit_wait(ctx: *mut RotonMetalCtx, out: *mut RotonTimingResult);
+
         pub fn roton_buf_alloc(ctx: *mut RotonMetalCtx, len: usize) -> *mut RotonMetalBuf;
         pub fn roton_buf_wrap_nocopy(
             ctx: *mut RotonMetalCtx,
@@ -188,9 +255,20 @@ mod ffi {
             ctx: *mut RotonMetalCtx,
             x: *mut RotonMetalBuf,
             w: *mut RotonMetalBuf,
+            w_offset: usize,
             y: *mut RotonMetalBuf,
             n_rows: u32,
             dim: u32,
+            eps: f32,
+            out: *mut RotonTimingResult,
+        );
+        pub fn roton_op_rmsnorm_heads(
+            ctx: *mut RotonMetalCtx,
+            x: *mut RotonMetalBuf,
+            w: *mut RotonMetalBuf,
+            w_offset: usize,
+            n_heads: u32,
+            head_dim: u32,
             eps: f32,
             out: *mut RotonTimingResult,
         );
@@ -218,6 +296,24 @@ mod ffi {
             dst: *mut RotonMetalBuf,
             src: *mut RotonMetalBuf,
             n: u32,
+            out: *mut RotonTimingResult,
+        );
+        pub fn roton_op_add_bias(
+            ctx: *mut RotonMetalCtx,
+            x: *mut RotonMetalBuf,
+            bias: *mut RotonMetalBuf,
+            bias_offset: usize,
+            n: u32,
+            out: *mut RotonTimingResult,
+        );
+        pub fn roton_op_kv_write(
+            ctx: *mut RotonMetalCtx,
+            k_in: *mut RotonMetalBuf,
+            v_in: *mut RotonMetalBuf,
+            k_cache: *mut RotonMetalBuf,
+            v_cache: *mut RotonMetalBuf,
+            kv_dim: u32,
+            pos: u32,
             out: *mut RotonTimingResult,
         );
         pub fn roton_op_quant_gemv(
@@ -405,6 +501,22 @@ impl MetalContext {
         &self.info
     }
 
+    pub fn batch_begin(&self) -> Result<(), String> {
+        let rc = unsafe { ffi::roton_batch_begin(self.raw) };
+        if rc != 0 {
+            Err(format!("failed to begin Metal command batch (code {rc})"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn batch_commit_wait(&self) -> Result<BatchTiming, String> {
+        let mut timing = empty_timing();
+        unsafe { ffi::roton_batch_commit_wait(self.raw, &mut timing) };
+        let (gpu_ms, wall_ms) = check_timing(&timing)?;
+        Ok(BatchTiming { gpu_ms, wall_ms })
+    }
+
     pub fn alloc_buffer(&self, bytes: usize) -> Result<MetalBuffer, String> {
         let raw = unsafe { ffi::roton_buf_alloc(self.raw, bytes) };
         if raw.is_null() {
@@ -495,9 +607,64 @@ impl MetalContext {
         dim: u32,
         eps: f32,
     ) -> Result<(), String> {
+        self.rmsnorm_with_config(
+            x,
+            w,
+            y,
+            RmsNormConfig {
+                n_rows,
+                dim,
+                eps,
+                w_byte_offset: 0,
+            },
+        )
+    }
+
+    pub fn rmsnorm_with_config(
+        &self,
+        x: &MetalBuffer,
+        w: &MetalBuffer,
+        y: &mut MetalBuffer,
+        cfg: RmsNormConfig,
+    ) -> Result<(), String> {
         let mut timing = empty_timing();
         unsafe {
-            ffi::roton_op_rmsnorm(self.raw, x.raw, w.raw, y.raw, n_rows, dim, eps, &mut timing);
+            ffi::roton_op_rmsnorm(
+                self.raw,
+                x.raw,
+                w.raw,
+                cfg.w_byte_offset,
+                y.raw,
+                cfg.n_rows,
+                cfg.dim,
+                cfg.eps,
+                &mut timing,
+            );
+        }
+        check_timing(&timing).map(|_| ())
+    }
+
+    pub fn rmsnorm_heads(
+        &self,
+        x: &mut MetalBuffer,
+        w: &MetalBuffer,
+        w_offset: usize,
+        n_heads: u32,
+        head_dim: u32,
+        eps: f32,
+    ) -> Result<(), String> {
+        let mut timing = empty_timing();
+        unsafe {
+            ffi::roton_op_rmsnorm_heads(
+                self.raw,
+                x.raw,
+                w.raw,
+                w_offset,
+                n_heads,
+                head_dim,
+                eps,
+                &mut timing,
+            );
         }
         check_timing(&timing).map(|_| ())
     }
@@ -563,6 +730,45 @@ impl MetalContext {
         check_timing(&timing).map(|_| ())
     }
 
+    pub fn add_bias(
+        &self,
+        x: &mut MetalBuffer,
+        bias: &MetalBuffer,
+        bias_offset: usize,
+        n: u32,
+    ) -> Result<(), String> {
+        let mut timing = empty_timing();
+        unsafe {
+            ffi::roton_op_add_bias(self.raw, x.raw, bias.raw, bias_offset, n, &mut timing);
+        }
+        check_timing(&timing).map(|_| ())
+    }
+
+    pub fn kv_write(
+        &self,
+        k_in: &MetalBuffer,
+        v_in: &MetalBuffer,
+        k_cache: &mut MetalBuffer,
+        v_cache: &mut MetalBuffer,
+        kv_dim: u32,
+        pos: u32,
+    ) -> Result<(), String> {
+        let mut timing = empty_timing();
+        unsafe {
+            ffi::roton_op_kv_write(
+                self.raw,
+                k_in.raw,
+                v_in.raw,
+                k_cache.raw,
+                v_cache.raw,
+                kv_dim,
+                pos,
+                &mut timing,
+            );
+        }
+        check_timing(&timing).map(|_| ())
+    }
+
     pub fn quant_gemv(
         &self,
         kind: QuantGemvKind,
@@ -572,14 +778,10 @@ impl MetalContext {
         y: &mut MetalBuffer,
     ) -> Result<GemvBenchReport, String> {
         let mut timing = empty_timing();
-        let qk = match kind {
-            QuantGemvKind::Q8_0 => 0,
-            QuantGemvKind::Q4_0 => 1,
-        };
         unsafe {
             ffi::roton_op_quant_gemv(
                 self.raw,
-                qk,
+                kind.code(),
                 w.raw,
                 cfg.w_byte_offset,
                 x.raw,
@@ -592,11 +794,7 @@ impl MetalContext {
             );
         }
         let (avg_gpu_ms, _) = check_timing(&timing)?;
-        let blk_bytes = match kind {
-            QuantGemvKind::Q8_0 => 34.0,
-            QuantGemvKind::Q4_0 => 18.0,
-        };
-        let bytes_moved = (cfg.out_dim as f64) * ((cfg.in_dim as f64) / 32.0) * blk_bytes
+        let bytes_moved = kind.bytes_for_matrix(cfg.out_dim, cfg.in_dim)
             + (cfg.in_dim as f64 + cfg.out_dim as f64) * 4.0;
         let effective_gb_s = if avg_gpu_ms > 0.0 {
             bytes_moved / (avg_gpu_ms * 1e-3) / 1e9
@@ -673,7 +871,8 @@ mod tests {
     use super::*;
     use roton_core::mmap::MmapFile;
     use roton_core::quant::{
-        f16_to_f32, f32_to_f16, q4_0_gemv_cpu, q8_0_gemv_cpu, quantize_q4_0, quantize_q8_0,
+        Q4_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, f16_to_f32, f32_to_f16, q4_0_gemv_cpu, q4_k_gemv_cpu,
+        q6_k_gemv_cpu, q8_0_gemv_cpu, quantize_q4_0, quantize_q8_0,
     };
     use std::io::Write;
 
@@ -728,7 +927,6 @@ mod tests {
                 .expect("Metal 4 MPP FP16 GEMM");
             assert!(max_abs_diff(bc.as_f32_slice(), &expected_f16) < 1e-2);
 
-            // Verify native W8A16 (half * int8_t -> float) on Apple M5 MPP
             let b_i8: Vec<i8> = (0..k * n).map(|i| ((i % 25) as i8) - 12).collect();
             let mut expected_i8 = vec![0.0f32; m * n];
             for i in 0..m {
@@ -754,7 +952,7 @@ mod tests {
     fn core_llm_ops_and_zerocopy_mmap_quant_gemv_match_cpu() {
         let ctx = MetalContext::new().expect("MetalContext");
 
-        // 1. RMSNorm
+        // 1. RMSNorm (including non-zero byte offset into weight buffer)
         let dim = 256usize;
         let x: Vec<f32> = (0..dim).map(|i| ((i as f32) - 128.0) * 0.015).collect();
         let w: Vec<f32> = (0..dim).map(|i| 0.8 + (i % 7) as f32 * 0.05).collect();
@@ -764,11 +962,22 @@ mod tests {
         let expected_rms: Vec<f32> = x.iter().zip(&w).map(|(xi, wi)| xi * inv * wi).collect();
 
         let mut bx = ctx.alloc_buffer(dim * 4).unwrap();
-        let mut bw = ctx.alloc_buffer(dim * 4).unwrap();
+        let mut bw = ctx.alloc_buffer(dim * 8).unwrap();
         let mut by = ctx.alloc_buffer(dim * 4).unwrap();
         bx.copy_from_f32(&x);
-        bw.copy_from_f32(&w);
-        ctx.rmsnorm(&bx, &bw, &mut by, 1, dim as u32, eps).unwrap();
+        bw.as_f32_slice_mut()[dim..2 * dim].copy_from_slice(&w);
+        ctx.rmsnorm_with_config(
+            &bx,
+            &bw,
+            &mut by,
+            RmsNormConfig {
+                n_rows: 1,
+                dim: dim as u32,
+                eps,
+                w_byte_offset: dim * 4,
+            },
+        )
+        .unwrap();
         assert!(max_abs_diff(by.as_f32_slice(), &expected_rms) < 1e-5);
 
         // 2. Clamped SwiGLU (GLM-5.3-Flash style)
@@ -784,9 +993,11 @@ mod tests {
                 (gc / (1.0 + (-gc).exp())) * uc
             })
             .collect();
+        let mut bw_single = ctx.alloc_buffer(dim * 4).unwrap();
         bx.copy_from_f32(&gate);
-        bw.copy_from_f32(&up);
-        ctx.swiglu(&bx, &bw, &mut by, dim as u32, limit).unwrap();
+        bw_single.copy_from_f32(&up);
+        ctx.swiglu(&bx, &bw_single, &mut by, dim as u32, limit)
+            .unwrap();
         assert!(max_abs_diff(by.as_f32_slice(), &expected_swiglu) < 1e-5);
 
         // 3. RoPE (NeoX mode)
@@ -936,5 +1147,228 @@ mod tests {
         )
         .unwrap();
         assert!(max_abs_diff(ba.as_f32_slice(), &expected_attn) < 1e-5);
+    }
+
+    #[test]
+    fn q4k_q6k_f16_f32_gemv_match_cpu() {
+        let ctx = MetalContext::new().expect("MetalContext");
+        let (out_dim, in_dim) = (36usize, 512usize); // 2 super-blocks per row, non-multiple-of-4-friendly check
+        let x: Vec<f32> = (0..in_dim)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03)
+            .collect();
+        let mut bx = ctx.alloc_buffer(in_dim * 4).unwrap();
+        let mut by = ctx.alloc_buffer(out_dim * 4).unwrap();
+        bx.copy_from_f32(&x);
+
+        // 1. Q4_K: synthesize valid GGML Q4_K super-blocks with realistic d, dmin, packed scales & nibbles
+        let nb = in_dim / 256;
+        let mut w_q4k = vec![0u8; out_dim * nb * Q4_K_BLOCK_BYTES];
+        for row in 0..out_dim {
+            for b in 0..nb {
+                let off = (row * nb + b) * Q4_K_BLOCK_BYTES;
+                let d = f32_to_f16(0.015 + ((row + b) % 5) as f32 * 0.004);
+                let dmin = f32_to_f16(0.008 + ((row * 3 + b) % 4) as f32 * 0.003);
+                w_q4k[off..off + 2].copy_from_slice(&d.to_le_bytes());
+                w_q4k[off + 2..off + 4].copy_from_slice(&dmin.to_le_bytes());
+                for j in 0..12 {
+                    w_q4k[off + 4 + j] = ((row * 13 + b * 7 + j * 19) % 251) as u8;
+                }
+                for j in 0..128 {
+                    w_q4k[off + 16 + j] = ((row * 29 + b * 11 + j * 37) % 256) as u8;
+                }
+            }
+        }
+        let expected_q4k = q4_k_gemv_cpu(&w_q4k, &x, out_dim, in_dim);
+        let mut bw_q4k = ctx.alloc_buffer(w_q4k.len()).unwrap();
+        bw_q4k.copy_from_bytes(&w_q4k);
+        ctx.quant_gemv(
+            QuantGemvKind::Q4K,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 0,
+                bench_iters: 1,
+            },
+            &bw_q4k,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+        let err_q4k = max_abs_diff(by.as_f32_slice(), &expected_q4k);
+        assert!(err_q4k < 1e-4, "Q4_K GEMV max_abs_err={err_q4k}");
+
+        // 2. Q6_K: synthesize valid GGML Q6_K super-blocks (ql[128], qh[64], scales[16], d:f16)
+        let mut w_q6k = vec![0u8; out_dim * nb * Q6_K_BLOCK_BYTES];
+        for row in 0..out_dim {
+            for b in 0..nb {
+                let off = (row * nb + b) * Q6_K_BLOCK_BYTES;
+                for j in 0..128 {
+                    w_q6k[off + j] = ((row * 17 + b * 5 + j * 41) % 256) as u8;
+                }
+                for j in 0..64 {
+                    w_q6k[off + 128 + j] = ((row * 23 + b * 13 + j * 53) % 256) as u8;
+                }
+                for j in 0..16 {
+                    let sc = (((row * 7 + b * 3 + j * 11) % 25) as i8) - 12;
+                    w_q6k[off + 192 + j] = sc as u8;
+                }
+                let d = f32_to_f16(0.012 + ((row + b * 2) % 6) as f32 * 0.003);
+                w_q6k[off + 208..off + 210].copy_from_slice(&d.to_le_bytes());
+            }
+        }
+        let expected_q6k = q6_k_gemv_cpu(&w_q6k, &x, out_dim, in_dim);
+        let mut bw_q6k = ctx.alloc_buffer(w_q6k.len()).unwrap();
+        bw_q6k.copy_from_bytes(&w_q6k);
+        ctx.quant_gemv(
+            QuantGemvKind::Q6K,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 0,
+                bench_iters: 1,
+            },
+            &bw_q6k,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+        let err_q6k = max_abs_diff(by.as_f32_slice(), &expected_q6k);
+        assert!(err_q6k < 1e-4, "Q6_K GEMV max_abs_err={err_q6k}");
+
+        // 3. F16 GEMV
+        let w_f16: Vec<u16> = (0..out_dim * in_dim)
+            .map(|i| f32_to_f16(((i % 31) as f32 - 15.0) * 0.02))
+            .collect();
+        let mut expected_f16 = vec![0.0f32; out_dim];
+        for (r, dst) in expected_f16.iter_mut().enumerate() {
+            let mut acc = 0.0f32;
+            for c in 0..in_dim {
+                acc += f16_to_f32(w_f16[r * in_dim + c]) * x[c];
+            }
+            *dst = acc;
+        }
+        let mut bw_f16 = ctx.alloc_buffer(w_f16.len() * 2).unwrap();
+        bw_f16.copy_from_u16(&w_f16);
+        ctx.quant_gemv(
+            QuantGemvKind::F16,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 0,
+                bench_iters: 1,
+            },
+            &bw_f16,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+        let err_f16 = max_abs_diff(by.as_f32_slice(), &expected_f16);
+        assert!(err_f16 < 1e-4, "F16 GEMV max_abs_err={err_f16}");
+
+        // 4. F32 GEMV
+        let w_f32: Vec<f32> = (0..out_dim * in_dim)
+            .map(|i| ((i % 29) as f32 - 14.0) * 0.025)
+            .collect();
+        let mut expected_f32 = vec![0.0f32; out_dim];
+        for (r, dst) in expected_f32.iter_mut().enumerate() {
+            let mut acc = 0.0f32;
+            for c in 0..in_dim {
+                acc += w_f32[r * in_dim + c] * x[c];
+            }
+            *dst = acc;
+        }
+        let mut bw_f32 = ctx.alloc_buffer(w_f32.len() * 4).unwrap();
+        bw_f32.copy_from_f32(&w_f32);
+        ctx.quant_gemv(
+            QuantGemvKind::F32,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 0,
+                bench_iters: 1,
+            },
+            &bw_f32,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+        let err_f32 = max_abs_diff(by.as_f32_slice(), &expected_f32);
+        assert!(err_f32 < 1e-4, "F32 GEMV max_abs_err={err_f32}");
+    }
+
+    #[test]
+    fn bias_qknorm_kv_write_and_single_batch_match_cpu() {
+        let ctx = MetalContext::new().expect("MetalContext");
+
+        // Setup: 4 heads x 64 head_dim = 256 elements, fused inside one Metal command batch!
+        let (n_heads, head_dim) = (4usize, 64usize);
+        let kv_dim = n_heads * head_dim;
+        let max_seq = 8usize;
+        let pos = 3usize;
+        let eps = 1e-6f32;
+
+        let k_init: Vec<f32> = (0..kv_dim).map(|i| ((i % 19) as f32 - 9.0) * 0.1).collect();
+        let v_init: Vec<f32> = (0..kv_dim)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.08)
+            .collect();
+        let bias_k: Vec<f32> = (0..kv_dim).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+        let qk_weight: Vec<f32> = (0..head_dim).map(|i| 0.9 + (i % 5) as f32 * 0.04).collect();
+
+        // CPU reference: k = rmsnorm_heads(k_init + bias_k), then write (k, v_init) into cache[pos]
+        let mut expected_k: Vec<f32> = k_init.iter().zip(&bias_k).map(|(a, b)| a + b).collect();
+        for h in 0..n_heads {
+            let slice = &mut expected_k[h * head_dim..(h + 1) * head_dim];
+            let mean_sq = slice.iter().map(|v| v * v).sum::<f32>() / (head_dim as f32);
+            let inv = 1.0 / (mean_sq + eps).sqrt();
+            for (v, &w) in slice.iter_mut().zip(&qk_weight) {
+                *v = *v * inv * w;
+            }
+        }
+
+        let mut bk = ctx.alloc_buffer(kv_dim * 4).unwrap();
+        let mut bv = ctx.alloc_buffer(kv_dim * 4).unwrap();
+        // Pack bias and qk_weight at non-zero byte offsets to test offset forwarding
+        let mut b_params = ctx.alloc_buffer((kv_dim + head_dim) * 4).unwrap();
+        b_params.as_f32_slice_mut()[..kv_dim].copy_from_slice(&bias_k);
+        b_params.as_f32_slice_mut()[kv_dim..].copy_from_slice(&qk_weight);
+
+        let mut k_cache = ctx.alloc_buffer(max_seq * kv_dim * 4).unwrap();
+        let mut v_cache = ctx.alloc_buffer(max_seq * kv_dim * 4).unwrap();
+        bk.copy_from_f32(&k_init);
+        bv.copy_from_f32(&v_init);
+
+        // Execute add_bias -> rmsnorm_heads -> kv_write inside ONE command buffer batch
+        ctx.batch_begin().unwrap();
+        ctx.add_bias(&mut bk, &b_params, 0, kv_dim as u32).unwrap();
+        ctx.rmsnorm_heads(
+            &mut bk,
+            &b_params,
+            kv_dim * 4,
+            n_heads as u32,
+            head_dim as u32,
+            eps,
+        )
+        .unwrap();
+        ctx.kv_write(
+            &bk,
+            &bv,
+            &mut k_cache,
+            &mut v_cache,
+            kv_dim as u32,
+            pos as u32,
+        )
+        .unwrap();
+        let timing = ctx.batch_commit_wait().unwrap();
+        assert!(timing.gpu_ms >= 0.0);
+
+        let slot = pos * kv_dim..(pos + 1) * kv_dim;
+        let err_k = max_abs_diff(&k_cache.as_f32_slice()[slot.clone()], &expected_k);
+        let err_v = max_abs_diff(&v_cache.as_f32_slice()[slot], &v_init);
+        assert!(err_k < 1e-5, "batched bias+qknorm+kv_write K err={err_k}");
+        assert!(err_v < 1e-6, "batched kv_write V err={err_v}");
     }
 }

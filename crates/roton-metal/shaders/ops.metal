@@ -296,3 +296,256 @@ kernel void gqa_attention_decode_f32(
         slot++;
     }
 }
+
+// ---------------------------------------------------------------------------
+// 8. Add bias in-place: x[i] += bias[i] (Qwen2 / Qwen2.5 Q/K/V projections)
+// ---------------------------------------------------------------------------
+kernel void add_bias_f32(
+    device float* x [[buffer(0)]],
+    device const float* bias [[buffer(1)]],
+    constant uint& n [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid < n) {
+        x[gid] += bias[gid];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Per-head RMSNorm in-place (Qwen3 / Qwen3.6 QK-Norm)
+// x: [n_heads, head_dim], w: [head_dim] (shared across heads)
+// Dispatch: grid=(n_heads, 1, 1), threadgroup=(min(256, next_pow2(head_dim)), 1, 1)
+// ---------------------------------------------------------------------------
+kernel void rmsnorm_heads_f32(
+    device float* x [[buffer(0)]],
+    device const float* w [[buffer(1)]],
+    constant RmsNormParams& p [[buffer(2)]],
+    uint head [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint tpg [[threads_per_threadgroup]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    device float* xh = x + head * p.dim;
+    float local_sq = 0.0f;
+    for (uint i = tid; i < p.dim; i += tpg) {
+        float v = xh[i];
+        local_sq += v * v;
+    }
+    float sg_sum = simd_sum(local_sq);
+    threadgroup float partial[8];
+    if (lane == 0) partial[sgitg] = sg_sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint n_sg = (tpg + 31) / 32;
+    if (tid == 0) {
+        float tot = 0.0f;
+        for (uint s = 0; s < n_sg; ++s) tot += partial[s];
+        partial[0] = rsqrt(tot / float(p.dim) + p.eps);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float inv_rms = partial[0];
+    for (uint i = tid; i < p.dim; i += tpg) {
+        xh[i] = xh[i] * inv_rms * w[i];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Copy K and V into GPU KV cache slot `pos` without CPU sync
+// ---------------------------------------------------------------------------
+struct KvWriteParams {
+    uint kv_dim;
+    uint pos;
+};
+
+kernel void kv_cache_write_f32(
+    device const float* k_in [[buffer(0)]],
+    device const float* v_in [[buffer(1)]],
+    device float* k_cache [[buffer(2)]],
+    device float* v_cache [[buffer(3)]],
+    constant KvWriteParams& p [[buffer(4)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid < p.kv_dim) {
+        ulong dst = (ulong)p.pos * (ulong)p.kv_dim + gid;
+        k_cache[dst] = k_in[gid];
+        v_cache[dst] = v_in[gid];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. GGML Q4_K decode GEMV (144 bytes / 256 elements)
+// 1 simdgroup (32 lanes) per output row; 4 rows per threadgroup.
+// ---------------------------------------------------------------------------
+inline void get_scale_min_k4_metal(uint j, device const uchar* q, thread uchar& sc, thread uchar& mn) {
+    if (j < 4) {
+        sc = q[j] & 63u;
+        mn = q[j + 4] & 63u;
+    } else {
+        sc = (q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4);
+        mn = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+
+kernel void q4_k_gemv_f32(
+    device const uchar* w_bytes [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+
+    uint n_blocks = p.in_dim / 256;
+    uint row_bytes = n_blocks * 144;
+    device const uchar* row_ptr = w_bytes + (ulong)row * (ulong)row_bytes;
+
+    float acc = 0.0f;
+    for (uint b = lane; b < n_blocks; b += 32) {
+        device const uchar* bp = row_ptr + b * 144;
+        float d = float(*reinterpret_cast<device const half*>(bp));
+        float dmin = float(*reinterpret_cast<device const half*>(bp + 2));
+        device const uchar* scales = bp + 4;
+        device const uchar* qs = bp + 16;
+        device const float* xb = x + b * 256;
+
+        uint is = 0;
+        for (uint chunk = 0; chunk < 4; ++chunk) {
+            device const uchar* q = qs + chunk * 32;
+            device const float* xc = xb + chunk * 64;
+            uchar sc1, m1, sc2, m2;
+            get_scale_min_k4_metal(is, scales, sc1, m1);
+            get_scale_min_k4_metal(is + 1, scales, sc2, m2);
+            float d1 = d * float(sc1);
+            float min1 = dmin * float(m1);
+            float d2 = d * float(sc2);
+            float min2 = dmin * float(m2);
+
+            float sum1 = 0.0f;
+            float sum_x1 = 0.0f;
+            float sum2 = 0.0f;
+            float sum_x2 = 0.0f;
+            for (uint l = 0; l < 32; ++l) {
+                uchar bv = q[l];
+                float x0 = xc[l];
+                float x1 = xc[l + 32];
+                sum1 += float(bv & 0x0Fu) * x0;
+                sum_x1 += x0;
+                sum2 += float(bv >> 4) * x1;
+                sum_x2 += x1;
+            }
+            acc += (d1 * sum1 - min1 * sum_x1) + (d2 * sum2 - min2 * sum_x2);
+            is += 2;
+        }
+    }
+
+    float total = simd_sum(acc);
+    if (lane == 0) {
+        y[row] = total;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. GGML Q6_K decode GEMV (210 bytes / 256 elements)
+// ---------------------------------------------------------------------------
+kernel void q6_k_gemv_f32(
+    device const uchar* w_bytes [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+
+    uint n_blocks = p.in_dim / 256;
+    uint row_bytes = n_blocks * 210;
+    device const uchar* row_ptr = w_bytes + (ulong)row * (ulong)row_bytes;
+
+    float acc = 0.0f;
+    for (uint b = lane; b < n_blocks; b += 32) {
+        device const uchar* bp = row_ptr + b * 210;
+        device const uchar* ql = bp;
+        device const uchar* qh = bp + 128;
+        device const int8_t* sc = reinterpret_cast<device const int8_t*>(bp + 192);
+        float d = float(*reinterpret_cast<device const half*>(bp + 208));
+        device const float* xb = x + b * 256;
+
+        float bsum = 0.0f;
+        for (uint half_idx = 0; half_idx < 2; ++half_idx) {
+            device const uchar* qlh = ql + half_idx * 64;
+            device const uchar* qhh = qh + half_idx * 32;
+            device const int8_t* sch = sc + half_idx * 8;
+            device const float* xh = xb + half_idx * 128;
+
+            for (uint l = 0; l < 32; ++l) {
+                uint is = l / 16;
+                uchar qhv = qhh[l];
+                int q1 = int((qlh[l] & 0x0Fu) | ((qhv & 0x03u) << 4)) - 32;
+                int q2 = int((qlh[l + 32] & 0x0Fu) | (((qhv >> 2) & 0x03u) << 4)) - 32;
+                int q3 = int((qlh[l] >> 4) | (((qhv >> 4) & 0x03u) << 4)) - 32;
+                int q4 = int((qlh[l + 32] >> 4) | (((qhv >> 6) & 0x03u) << 4)) - 32;
+
+                bsum += float(sch[is])     * float(q1) * xh[l]
+                      + float(sch[is + 2]) * float(q2) * xh[l + 32]
+                      + float(sch[is + 4]) * float(q3) * xh[l + 64]
+                      + float(sch[is + 6]) * float(q4) * xh[l + 96];
+            }
+        }
+        acc += d * bsum;
+    }
+
+    float total = simd_sum(acc);
+    if (lane == 0) {
+        y[row] = total;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. FP16 & FP32 decode GEMV (used for unquantized lm_head / small projections)
+// ---------------------------------------------------------------------------
+kernel void f16_gemv_f32(
+    device const half* w [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+    device const half* row_ptr = w + (ulong)row * (ulong)p.in_dim;
+    float acc = 0.0f;
+    for (uint i = lane; i < p.in_dim; i += 32) {
+        acc += float(row_ptr[i]) * x[i];
+    }
+    float total = simd_sum(acc);
+    if (lane == 0) y[row] = total;
+}
+
+kernel void f32_gemv_f32(
+    device const float* w [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+    device const float* row_ptr = w + (ulong)row * (ulong)p.in_dim;
+    float acc = 0.0f;
+    for (uint i = lane; i < p.in_dim; i += 32) {
+        acc += row_ptr[i] * x[i];
+    }
+    float total = simd_sum(acc);
+    if (lane == 0) y[row] = total;
+}

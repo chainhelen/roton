@@ -124,141 +124,151 @@ impl MetalTransformer {
             bench_iters: 1,
         };
 
-        // 2. Transformer blocks
-        for (layer_idx, layer) in self.layers.iter().enumerate() {
+        // 2. Encode all Transformer blocks + LM head in a single Metal command buffer
+        ctx.batch_begin()?;
+        let step_res: Result<(), String> = (|| {
+            for (layer_idx, layer) in self.layers.iter().enumerate() {
+                ctx.rmsnorm(
+                    &state.x,
+                    &layer.attn_norm,
+                    &mut state.x_norm,
+                    1,
+                    d as u32,
+                    cfg.rms_norm_eps,
+                )?;
+
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(d, d),
+                    &layer.wq_q4,
+                    &state.x_norm,
+                    &mut state.q,
+                )?;
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(kv_d, d),
+                    &layer.wk_q4,
+                    &state.x_norm,
+                    &mut state.k,
+                )?;
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(kv_d, d),
+                    &layer.wv_q4,
+                    &state.x_norm,
+                    &mut state.v,
+                )?;
+
+                ctx.rope(
+                    &mut state.q,
+                    cfg.num_heads as u32,
+                    hd as u32,
+                    pos as u32,
+                    cfg.rope_theta,
+                    cfg.rope_neox,
+                )?;
+                ctx.rope(
+                    &mut state.k,
+                    cfg.num_kv_heads as u32,
+                    hd as u32,
+                    pos as u32,
+                    cfg.rope_theta,
+                    cfg.rope_neox,
+                )?;
+
+                ctx.kv_write(
+                    &state.k,
+                    &state.v,
+                    &mut state.k_caches[layer_idx],
+                    &mut state.v_caches[layer_idx],
+                    kv_d as u32,
+                    pos as u32,
+                )?;
+
+                ctx.gqa_decode(
+                    &state.q,
+                    &state.k_caches[layer_idx],
+                    &state.v_caches[layer_idx],
+                    &mut state.attn_out,
+                    GqaConfig {
+                        n_heads: cfg.num_heads as u32,
+                        n_kv_heads: cfg.num_kv_heads as u32,
+                        head_dim: hd as u32,
+                        seq_len: (pos + 1) as u32,
+                        scale,
+                    },
+                )?;
+
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(d, d),
+                    &layer.wo_q4,
+                    &state.attn_out,
+                    &mut state.proj_out,
+                )?;
+                ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
+
+                ctx.rmsnorm(
+                    &state.x,
+                    &layer.ffn_norm,
+                    &mut state.x_norm,
+                    1,
+                    d as u32,
+                    cfg.rms_norm_eps,
+                )?;
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(ffn, d),
+                    &layer.w_gate_q4,
+                    &state.x_norm,
+                    &mut state.gate,
+                )?;
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(ffn, d),
+                    &layer.w_up_q4,
+                    &state.x_norm,
+                    &mut state.up,
+                )?;
+                ctx.swiglu(
+                    &state.gate,
+                    &state.up,
+                    &mut state.act,
+                    ffn as u32,
+                    cfg.swiglu_clamp,
+                )?;
+                ctx.quant_gemv(
+                    QuantGemvKind::Q4_0,
+                    gemv_cfg(d, ffn),
+                    &layer.w_down_q4,
+                    &state.act,
+                    &mut state.proj_out,
+                )?;
+                ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
+            }
+
+            // 3. Final RMSNorm + LM Head (Q8_0)
             ctx.rmsnorm(
                 &state.x,
-                &layer.attn_norm,
+                &self.final_norm,
                 &mut state.x_norm,
                 1,
                 d as u32,
                 cfg.rms_norm_eps,
             )?;
-
             ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(d, d),
-                &layer.wq_q4,
+                QuantGemvKind::Q8_0,
+                gemv_cfg(cfg.vocab_size, d),
+                &self.lm_head_q8,
                 &state.x_norm,
-                &mut state.q,
-            )?;
-            ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(kv_d, d),
-                &layer.wk_q4,
-                &state.x_norm,
-                &mut state.k,
-            )?;
-            ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(kv_d, d),
-                &layer.wv_q4,
-                &state.x_norm,
-                &mut state.v,
+                &mut state.logits,
             )?;
 
-            ctx.rope(
-                &mut state.q,
-                cfg.num_heads as u32,
-                hd as u32,
-                pos as u32,
-                cfg.rope_theta,
-                cfg.rope_neox,
-            )?;
-            ctx.rope(
-                &mut state.k,
-                cfg.num_kv_heads as u32,
-                hd as u32,
-                pos as u32,
-                cfg.rope_theta,
-                cfg.rope_neox,
-            )?;
-
-            // Append K/V to shared unified-memory KV cache slot `pos`
-            let slot_off = pos * kv_d;
-            state.k_caches[layer_idx].as_f32_slice_mut()[slot_off..slot_off + kv_d]
-                .copy_from_slice(state.k.as_f32_slice());
-            state.v_caches[layer_idx].as_f32_slice_mut()[slot_off..slot_off + kv_d]
-                .copy_from_slice(state.v.as_f32_slice());
-
-            ctx.gqa_decode(
-                &state.q,
-                &state.k_caches[layer_idx],
-                &state.v_caches[layer_idx],
-                &mut state.attn_out,
-                GqaConfig {
-                    n_heads: cfg.num_heads as u32,
-                    n_kv_heads: cfg.num_kv_heads as u32,
-                    head_dim: hd as u32,
-                    seq_len: (pos + 1) as u32,
-                    scale,
-                },
-            )?;
-
-            ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(d, d),
-                &layer.wo_q4,
-                &state.attn_out,
-                &mut state.proj_out,
-            )?;
-            ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
-
-            ctx.rmsnorm(
-                &state.x,
-                &layer.ffn_norm,
-                &mut state.x_norm,
-                1,
-                d as u32,
-                cfg.rms_norm_eps,
-            )?;
-            ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(ffn, d),
-                &layer.w_gate_q4,
-                &state.x_norm,
-                &mut state.gate,
-            )?;
-            ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(ffn, d),
-                &layer.w_up_q4,
-                &state.x_norm,
-                &mut state.up,
-            )?;
-            ctx.swiglu(
-                &state.gate,
-                &state.up,
-                &mut state.act,
-                ffn as u32,
-                cfg.swiglu_clamp,
-            )?;
-            ctx.quant_gemv(
-                QuantGemvKind::Q4_0,
-                gemv_cfg(d, ffn),
-                &layer.w_down_q4,
-                &state.act,
-                &mut state.proj_out,
-            )?;
-            ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
-        }
-
-        // 3. Final RMSNorm + LM Head (Q8_0)
-        ctx.rmsnorm(
-            &state.x,
-            &self.final_norm,
-            &mut state.x_norm,
-            1,
-            d as u32,
-            cfg.rms_norm_eps,
-        )?;
-        ctx.quant_gemv(
-            QuantGemvKind::Q8_0,
-            gemv_cfg(cfg.vocab_size, d),
-            &self.lm_head_q8,
-            &state.x_norm,
-            &mut state.logits,
-        )?;
+            Ok(())
+        })();
+        let commit_res = ctx.batch_commit_wait();
+        step_res?;
+        commit_res?;
 
         // 4. Greedy argmax
         let logits = state.logits.as_f32_slice();

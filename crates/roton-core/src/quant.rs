@@ -364,6 +364,193 @@ pub fn q4_0_gemv_cpu(w_q4: &[u8], x: &[f32], out_dim: usize, in_dim: usize) -> V
     y
 }
 
+/// GGML Q4_K super-block: 256 elements in 144 bytes (d:f16, dmin:f16, scales[12], qs[128]).
+pub const Q4_K_BLOCK_SIZE: usize = 256;
+pub const Q4_K_BLOCK_BYTES: usize = 144;
+
+/// GGML Q6_K super-block: 256 elements in 210 bytes (ql[128], qh[64], scales[16], d:f16).
+pub const Q6_K_BLOCK_SIZE: usize = 256;
+pub const Q6_K_BLOCK_BYTES: usize = 210;
+
+#[inline]
+pub fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+    if j < 4 {
+        (q[j] & 63, q[j + 4] & 63)
+    } else {
+        let sc = (q[j + 4] & 0x0f) | ((q[j - 4] >> 6) << 4);
+        let mn = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+        (sc, mn)
+    }
+}
+
+/// Dequantizes a single GGML Q4_K super-block (144 bytes -> 256 f32 values).
+pub fn dequantize_q4_k_block(blk: &[u8], dst: &mut [f32]) {
+    debug_assert_eq!(blk.len(), Q4_K_BLOCK_BYTES);
+    debug_assert_eq!(dst.len(), Q4_K_BLOCK_SIZE);
+    let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+    let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+    let scales = &blk[4..16];
+    let qs = &blk[16..144];
+
+    let mut is = 0usize;
+    let mut out_i = 0usize;
+    for chunk in 0..4 {
+        let q = &qs[chunk * 32..(chunk + 1) * 32];
+        let (sc1, m1) = get_scale_min_k4(is, scales);
+        let (sc2, m2) = get_scale_min_k4(is + 1, scales);
+        let d1 = d * (sc1 as f32);
+        let min1 = dmin * (m1 as f32);
+        let d2 = d * (sc2 as f32);
+        let min2 = dmin * (m2 as f32);
+
+        for &byte in q {
+            dst[out_i] = d1 * ((byte & 0x0f) as f32) - min1;
+            out_i += 1;
+        }
+        for &byte in q {
+            dst[out_i] = d2 * ((byte >> 4) as f32) - min2;
+            out_i += 1;
+        }
+        is += 2;
+    }
+}
+
+/// Dequantizes a single GGML Q6_K super-block (210 bytes -> 256 f32 values).
+pub fn dequantize_q6_k_block(blk: &[u8], dst: &mut [f32]) {
+    debug_assert_eq!(blk.len(), Q6_K_BLOCK_BYTES);
+    debug_assert_eq!(dst.len(), Q6_K_BLOCK_SIZE);
+    let ql = &blk[0..128];
+    let qh = &blk[128..192];
+    let sc = &blk[192..208];
+    let d = f16_to_f32(u16::from_le_bytes([blk[208], blk[209]]));
+
+    for half in 0..2 {
+        let ql_h = &ql[half * 64..(half + 1) * 64];
+        let qh_h = &qh[half * 32..(half + 1) * 32];
+        let sc_h = &sc[half * 8..(half + 1) * 8];
+        let y_off = half * 128;
+
+        for l in 0..32 {
+            let is = l / 16;
+            let q1 = (((ql_h[l] & 0x0f) | ((qh_h[l] & 0x03) << 4)) as i32) - 32;
+            let q2 = (((ql_h[l + 32] & 0x0f) | (((qh_h[l] >> 2) & 0x03) << 4)) as i32) - 32;
+            let q3 = (((ql_h[l] >> 4) | (((qh_h[l] >> 4) & 0x03) << 4)) as i32) - 32;
+            let q4 = (((ql_h[l + 32] >> 4) | (((qh_h[l] >> 6) & 0x03) << 4)) as i32) - 32;
+
+            dst[y_off + l] = d * (sc_h[is] as i8 as f32) * (q1 as f32);
+            dst[y_off + l + 32] = d * (sc_h[is + 2] as i8 as f32) * (q2 as f32);
+            dst[y_off + l + 64] = d * (sc_h[is + 4] as i8 as f32) * (q3 as f32);
+            dst[y_off + l + 96] = d * (sc_h[is + 6] as i8 as f32) * (q4 as f32);
+        }
+    }
+}
+
+/// Reference CPU Q4_K GEMV: y[out_dim] = W_q4k[out_dim, in_dim] * x[in_dim].
+pub fn q4_k_gemv_cpu(w: &[u8], x: &[f32], out_dim: usize, in_dim: usize) -> Vec<f32> {
+    assert_eq!(in_dim % Q4_K_BLOCK_SIZE, 0);
+    let nb = in_dim / Q4_K_BLOCK_SIZE;
+    let row_bytes = nb * Q4_K_BLOCK_BYTES;
+    assert_eq!(w.len(), out_dim * row_bytes);
+    let mut y = vec![0.0f32; out_dim];
+    let mut tmp = [0.0f32; Q4_K_BLOCK_SIZE];
+    for (row, dst) in y.iter_mut().enumerate() {
+        let mut acc = 0.0f32;
+        for b in 0..nb {
+            let off = row * row_bytes + b * Q4_K_BLOCK_BYTES;
+            dequantize_q4_k_block(&w[off..off + Q4_K_BLOCK_BYTES], &mut tmp);
+            let xb = &x[b * Q4_K_BLOCK_SIZE..(b + 1) * Q4_K_BLOCK_SIZE];
+            for (wv, xv) in tmp.iter().zip(xb) {
+                acc += wv * xv;
+            }
+        }
+        *dst = acc;
+    }
+    y
+}
+
+/// Reference CPU Q6_K GEMV: y[out_dim] = W_q6k[out_dim, in_dim] * x[in_dim].
+pub fn q6_k_gemv_cpu(w: &[u8], x: &[f32], out_dim: usize, in_dim: usize) -> Vec<f32> {
+    assert_eq!(in_dim % Q6_K_BLOCK_SIZE, 0);
+    let nb = in_dim / Q6_K_BLOCK_SIZE;
+    let row_bytes = nb * Q6_K_BLOCK_BYTES;
+    assert_eq!(w.len(), out_dim * row_bytes);
+    let mut y = vec![0.0f32; out_dim];
+    let mut tmp = [0.0f32; Q6_K_BLOCK_SIZE];
+    for (row, dst) in y.iter_mut().enumerate() {
+        let mut acc = 0.0f32;
+        for b in 0..nb {
+            let off = row * row_bytes + b * Q6_K_BLOCK_BYTES;
+            dequantize_q6_k_block(&w[off..off + Q6_K_BLOCK_BYTES], &mut tmp);
+            let xb = &x[b * Q6_K_BLOCK_SIZE..(b + 1) * Q6_K_BLOCK_SIZE];
+            for (wv, xv) in tmp.iter().zip(xb) {
+                acc += wv * xv;
+            }
+        }
+        *dst = acc;
+    }
+    y
+}
+
+/// Dequantizes one row of a tensor (used for embedding lookup & 1D norms).
+pub fn dequantize_row_to_f32(
+    dtype: GgmlType,
+    row_bytes: &[u8],
+    dst: &mut [f32],
+) -> Result<(), String> {
+    let n = dst.len();
+    match dtype {
+        GgmlType::F32 => {
+            for (i, chunk) in row_bytes.chunks_exact(4).take(n).enumerate() {
+                dst[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+            Ok(())
+        }
+        GgmlType::F16 => {
+            for (i, chunk) in row_bytes.chunks_exact(2).take(n).enumerate() {
+                dst[i] = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            Ok(())
+        }
+        GgmlType::Q8_0 => {
+            for b in 0..(n / 32) {
+                let off = b * 34;
+                let d = f16_to_f32(u16::from_le_bytes([row_bytes[off], row_bytes[off + 1]]));
+                for i in 0..32 {
+                    dst[b * 32 + i] = d * (row_bytes[off + 2 + i] as i8 as f32);
+                }
+            }
+            Ok(())
+        }
+        GgmlType::Q4_0 => {
+            for b in 0..(n / 32) {
+                let off = b * 18;
+                let d = f16_to_f32(u16::from_le_bytes([row_bytes[off], row_bytes[off + 1]]));
+                for j in 0..16 {
+                    let bv = row_bytes[off + 2 + j];
+                    dst[b * 32 + j] = d * (((bv & 0x0f) as i32 - 8) as f32);
+                    dst[b * 32 + j + 16] = d * ((((bv >> 4) & 0x0f) as i32 - 8) as f32);
+                }
+            }
+            Ok(())
+        }
+        GgmlType::Q4K => {
+            for b in 0..(n / 256) {
+                let off = b * 144;
+                dequantize_q4_k_block(&row_bytes[off..off + 144], &mut dst[b * 256..(b + 1) * 256]);
+            }
+            Ok(())
+        }
+        GgmlType::Q6K => {
+            for b in 0..(n / 256) {
+                let off = b * 210;
+                dequantize_q6_k_block(&row_bytes[off..off + 210], &mut dst[b * 256..(b + 1) * 256]);
+            }
+            Ok(())
+        }
+        other => Err(format!("unsupported row dequantization dtype: {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,9 +1,11 @@
 use std::env;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use roton_core::gguf::GgufFile;
 use roton_core::model::{CATALOG, FitStatus, evaluate_fit};
 use roton_core::quant::{f32_to_f16, quantize_q4_0, quantize_q8_0};
+use roton_metal::gguf_runner::GgufRunner;
 use roton_metal::{
     BackendPath, GemmConfig, MetalContext, QuantGemvConfig, QuantGemvKind, probe_device,
 };
@@ -15,7 +17,9 @@ fn print_usage() {
            roton info                  Show Apple Silicon GPU & Metal 4 / MPP capabilities\n\
            roton plan                  Evaluate target MoE models against this Mac's memory\n\
            roton bench [M N K]         Benchmark Prefill (Metal 3 vs Metal 4 MPP) & Decode GEMV\n\
-           roton inspect <model.gguf>  Inspect GGUF v2/v3 metadata and tensor layout",
+           roton inspect <model.gguf>  Inspect GGUF v2/v3 metadata and tensor layout\n\
+           roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N]\n\
+                                       Run greedy Metal inference (SmolLM2-135M-Instruct / llama GGUF)",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -290,6 +294,85 @@ fn cmd_inspect(path: &str) -> ExitCode {
     }
 }
 
+fn cmd_run(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!("usage: roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N]");
+        return ExitCode::from(2);
+    }
+    let model_path = &args[0];
+    let mut prompt_parts: Vec<&str> = Vec::new();
+    let mut max_tokens: usize = 32;
+    let mut max_ctx: usize = 512;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--max-tokens" | "-n" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => max_tokens = n,
+                    _ => {
+                        eprintln!("error: --max-tokens expects a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--max-ctx" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => max_ctx = n,
+                    _ => {
+                        eprintln!("error: --max-ctx expects a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => prompt_parts.push(other),
+        }
+        i += 1;
+    }
+    let prompt = prompt_parts.join(" ");
+
+    let ctx = match MetalContext::new() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runner = match GgufRunner::load(&ctx, model_path, max_ctx) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error loading {model_path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut stdout = io::stdout();
+    let res = runner.generate_greedy(&ctx, &prompt, max_tokens, |piece| {
+        let _ = write!(stdout, "{piece}");
+        let _ = stdout.flush();
+    });
+    println!();
+
+    match res {
+        Ok((_ids, stats)) => {
+            eprintln!(
+                "[roton] prefill: {} tok ({:.1} tok/s) | decode: {} tok ({:.1} tok/s)",
+                stats.prompt_tokens,
+                stats.prefill_tok_s(),
+                stats.generated_tokens,
+                stats.decode_tok_s()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -297,6 +380,7 @@ fn main() -> ExitCode {
         Some("plan") => cmd_plan(),
         Some("bench") => cmd_bench(&args[1..]),
         Some("inspect") if args.len() == 2 => cmd_inspect(&args[1]),
+        Some("run") => cmd_run(&args[1..]),
         _ => {
             print_usage();
             ExitCode::from(2)

@@ -18,18 +18,22 @@
 
 > Named after the *roton* quasiparticle in Landau's theory of superfluidity — zero-friction token flow across unified memory.
 
-## Why `roton`?
+## Measured Performance (Apple M5 Pro · Apple10 · macOS 26)
 
-| Goal | How `roton` approaches it |
-|---|---|
-| **Unlock Apple M5 without leaving M1–M4 behind** | Runtime capability dispatch: Metal 4 / MPP `matmul2d` (including native `int4b`/`uint4b` hardware tensor ops) on macOS 26+, Metal 3 `simdgroup_matrix` everywhere else. |
-| **Zero-dependency single binary** | Pure Rust workspace (`roton-core`, `roton-metal`, `roton-cli`) with a tiny ARC Obj-C++ Metal shim. No Python runtime, no 15 GB Xcode download. |
-| **Built for MoE & Coding Agents** | Native support planned for Qwen3.6, LFM2.5, and GLM-5.x MoE (KDA + DSA + MTP), plus online expert heat-profiling / personal domain pruning to fit giant MoEs into 24–48 GB Macs. |
-| **Scale across Macs (v2.0)** | Heterogeneous multi-Mac clustering over Thunderbolt (`M5 + M4 + M3`) with weighted layer & expert partitioning. |
+### End-to-End Inference (`roton run`, real GGUF checkpoint)
 
-## Measured Kernel Performance (Apple M5 Pro · Apple10 · macOS 26)
+Measured locally on an Apple M5 Pro (48 GiB unified memory) with zero-copy `mmap` → Metal `newBufferWithBytesNoCopy` and single-command-buffer per-token execution:
 
-Verified locally with `cargo run --release -- bench` (FP16 → FP32 GEMM, runtime-compiled MSL, checked against CPU FP32 reference):
+```bash
+./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
+  "The capital of France is" --max-tokens 64 --max-ctx 256
+```
+
+| Model | Quant | Prompt | Output Start | Prefill | Decode |
+|---|---|---:|---|---:|---:|
+| **SmolLM2-135M-Instruct** (`bartowski/SmolLM2-135M-Instruct-GGUF`) | `Q8_0` (138 MB) | 5 tok | `" Paris."` (64 tok) | **134.0 tok/s** | **353.3 tok/s** |
+
+### Microbenchmarks (`roton bench`, runtime-compiled MSL vs CPU ref)
 
 | Workload / Kernel Path | Shape | GPU Time | Throughput / Bandwidth | Speedup | Parity |
 |---|---|---:|---:|---:|---:|
@@ -39,15 +43,6 @@ Verified locally with `cargo run --release -- bench` (FP16 → FP32 GEMM, runtim
 | Decode · `Q8_0` GEMV (zero-copy unified memory) | 14336 × 4096 | 0.398 ms | **156.9 GB/s** | — | `< 1e-4` |
 | **Decode · `Q4_0` GEMV (zero-copy unified memory)** | 14336 × 4096 | **0.138 ms** | **239.8 GB/s** | — | `< 1e-4` |
 
-## Hardware Dispatch
-
-```text
-roton startup probe (MTLDevice + NSProcessInfo)
-  ├── Apple10 (M5) + macOS 26+  ──▶ Metal 4 / MPP `matmul2d` (GPU Neural Accelerators)
-  ├── Apple7–9 (M1–M4) + macOS 26+ ──▶ MPP `matmul2d` or Metal 3 `simdgroup_matrix` (auto-tuned)
-  └── macOS 13–15 (any M-series) ──▶ Metal 3 `simdgroup_matrix` universal fallback
-```
-
 ## Quick Start
 
 Requires macOS on Apple Silicon, Rust (`rustup`), and Apple Command Line Tools (`xcode-select --install`).
@@ -55,27 +50,53 @@ Requires macOS on Apple Silicon, Rust (`rustup`), and Apple Command Line Tools (
 ```bash
 git clone https://github.com/chainhelen/roton
 cd roton
+cargo build --release
 
 # 1. Inspect Apple Silicon GPU family, unified memory residency cap, and Metal 4 / MPP status
-cargo run --release -- info
+./target/release/roton info
 
-# 2. Check which MoE models fit all-in-memory vs hybrid streaming on your Mac
-cargo run --release -- plan
+# 2. Run real end-to-end Metal inference with SmolLM2-135M-Instruct (138 MB Q8_0 GGUF)
+curl -L -o SmolLM2-135M-Instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
+./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
+  "The capital of France is" --max-tokens 64 --max-ctx 256
 
-# 3. Benchmark Metal 3 vs Metal 4 / MPP GEMM directly on your GPU
-cargo run --release -- bench 2048 2048 2048
+# 3. Benchmark Metal 3 vs Metal 4 / MPP GEMM and quantized decode GEMV on your GPU
+./target/release/roton bench 2048 2048 2048
 
-# 4. Inspect any GGUF v2/v3 model header, metadata, and tensor table
-cargo run --release -- inspect /path/to/model.gguf
+# 4. Inspect any GGUF v2/v3 header or check MoE memory fit
+./target/release/roton inspect SmolLM2-135M-Instruct-Q8_0.gguf
+./target/release/roton plan
+```
+
+## Current Support Scope & Limitations (`v0.2.0`)
+
+- **Verified end-to-end today (`roton run`):**
+  - Standard dense `llama` GGUF models with tied or untied `output.weight`, verified on **`SmolLM2-135M-Instruct-Q8_0.gguf`** (`bartowski/SmolLM2-135M-Instruct-GGUF`, 138 MB).
+  - Supported matrix tensor types: `Q8_0`, `Q4_0`, `Q4_K`, `Q6_K`, `F16`, `F32` (with `F32` RMSNorm weights).
+  - Zero-copy `mmap` → Metal `newBufferWithBytesNoCopy`, built-in GGUF BPE / SentencePiece tokenizer, and single-command-buffer per-token GPU execution.
+- **Current limitations:**
+  - **Greedy decoding only** (temperature / top-p sampling not yet wired into `roton run`).
+  - **Sequential token-by-token prefill** (batched Metal 4 / MPP prompt prefill is next on the roadmap).
+  - **`Q5_0` / `Q5_K` kernels are not yet implemented**, so mixed `Q4_K_M` checkpoints that fall back to `Q5_0` on non-256-aligned dimensions are not supported yet (use `Q8_0`, `Q4_0`, or `F16`).
+  - **Qwen, MoE (`Qwen3.6` / `LFM2.5`), and GLM-5.x** native runners and OpenAI/Anthropic HTTP serving are planned milestones (not yet implemented in `roton run`).
+
+## Hardware Dispatch
+
+```text
+roton startup probe (MTLDevice + NSProcessInfo)
+  ├── Apple10 (M5) + macOS 26+     ──▶ Metal 4 / MPP `matmul2d` (GPU Neural Accelerators)
+  ├── Apple7–9 (M1–M4) + macOS 26+ ──▶ MPP `matmul2d` or Metal 3 `simdgroup_matrix` (auto-tuned)
+  └── macOS 13–15 (any M-series)   ──▶ Metal 3 `simdgroup_matrix` universal fallback
 ```
 
 ## Architecture & Roadmap
 
 ```text
 crates/
-├── roton-core/      # GGUF v2/v3 zero-copy loader, GGML quant layouts, memory/fit planner
-├── roton-metal/     # Runtime MSL 3.1 & MSL 4.0/MPP bridge + Apple Silicon GPU kernels
-└── roton-cli/       # Single-binary `roton` CLI (`info`, `plan`, `bench`, `inspect`)
+├── roton-core/      # GGUF v2/v3 zero-copy mmap loader, BPE/SentencePiece tokenizer, quant layouts, memory planner
+├── roton-metal/     # Persistent Metal 3 & Metal 4/MPP engine, GPU kernels, GgufRunner
+└── roton-cli/       # Single-binary `roton` CLI (`info`, `plan`, `bench`, `inspect`, `run`)
 ```
 
 Planned crates as milestones land:

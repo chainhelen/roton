@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "roton"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "roton-core",
  "roton-metal",
@@ -12,11 +12,11 @@ dependencies = [
 
 [[package]]
 name = "roton-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "roton-metal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "roton-core",
 ]

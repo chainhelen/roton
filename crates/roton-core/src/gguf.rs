@@ -52,10 +52,41 @@ pub enum MetadataValue {
     U64(u64),
     I64(i64),
     F64(f64),
+    StringArray(Vec<String>),
+    F32Array(Vec<f32>),
+    I32Array(Vec<i32>),
     ArraySummary { elem_type: u32, len: u64 },
 }
 
 impl MetadataValue {
+    pub fn as_bool(&self) -> Option<bool> {
+        match *self {
+            Self::Bool(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_str_slice(&self) -> Option<&[String]> {
+        match self {
+            Self::StringArray(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn as_f32_slice(&self) -> Option<&[f32]> {
+        match self {
+            Self::F32Array(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn as_i32_slice(&self) -> Option<&[i32]> {
+        match self {
+            Self::I32Array(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s.as_str()),
@@ -275,6 +306,28 @@ fn read_value<R: Read>(r: &mut R, vtype: u32) -> Result<MetadataValue, GgufError
         9 => {
             let elem_type = read_u32(r)?;
             let len = read_u64(r)?;
+            const MAX_KEEP_ARRAY: u64 = 512_000;
+            if elem_type == 8 && len <= MAX_KEEP_ARRAY {
+                let mut out = Vec::with_capacity(len as usize);
+                for _ in 0..len {
+                    out.push(read_string(r)?);
+                }
+                return Ok(MetadataValue::StringArray(out));
+            }
+            if elem_type == 6 && len <= MAX_KEEP_ARRAY {
+                let mut out = Vec::with_capacity(len as usize);
+                for _ in 0..len {
+                    out.push(f32::from_bits(read_u32(r)?));
+                }
+                return Ok(MetadataValue::F32Array(out));
+            }
+            if elem_type == 5 && len <= MAX_KEEP_ARRAY {
+                let mut out = Vec::with_capacity(len as usize);
+                for _ in 0..len {
+                    out.push(read_u32(r)? as i32);
+                }
+                return Ok(MetadataValue::I32Array(out));
+            }
             if let Some(sz) = scalar_size(elem_type) {
                 skip_exact(r, sz * len)?;
             } else if elem_type == 8 {

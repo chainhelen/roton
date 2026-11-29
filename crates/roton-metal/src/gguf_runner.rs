@@ -1,0 +1,835 @@
+use std::path::Path;
+use std::time::Instant;
+
+use roton_core::gguf::{MappedGguf, TransformerConfig};
+use roton_core::quant::{GgmlType, dequantize_row_to_f32};
+use roton_core::tokenizer::Tokenizer;
+
+use crate::transformer::{DecodeModelConfig, DecodeState};
+use crate::{GqaConfig, MetalBuffer, MetalContext, QuantGemvConfig, QuantGemvKind, RmsNormConfig};
+
+#[derive(Debug, Clone, Copy)]
+struct MatrixRef {
+    offset: usize,
+    kind: QuantGemvKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LayerRefs {
+    attn_norm_off: usize,
+    wq: MatrixRef,
+    wk: MatrixRef,
+    wv: MatrixRef,
+    wo: MatrixRef,
+    ffn_norm_off: usize,
+    w_gate: MatrixRef,
+    w_up: MatrixRef,
+    w_down: MatrixRef,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GenerateStats {
+    pub prompt_tokens: usize,
+    pub generated_tokens: usize,
+    pub prefill_ms: f64,
+    pub decode_ms: f64,
+}
+
+impl GenerateStats {
+    pub fn prefill_tok_s(&self) -> f64 {
+        if self.prefill_ms > 0.0 {
+            (self.prompt_tokens as f64) / (self.prefill_ms * 1e-3)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn decode_tok_s(&self) -> f64 {
+        if self.decode_ms > 0.0 {
+            (self.generated_tokens as f64) / (self.decode_ms * 1e-3)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Minimal zero-copy GGUF inference runner targeting standard `llama` dense GGUF models
+/// (primary target: `SmolLM2-135M-Instruct`).
+pub struct GgufRunner {
+    // Field drop order matters: `weights_buf` holds a zero-copy view of `mapped`,
+    // so `weights_buf` MUST be declared before `mapped` to drop first.
+    weights_buf: MetalBuffer,
+    mapped: MappedGguf,
+    pub tokenizer: Tokenizer,
+    pub cfg: DecodeModelConfig,
+    emb_dtype: GgmlType,
+    emb_offset: usize,
+    emb_row_bytes: usize,
+    layers: Vec<LayerRefs>,
+    output_norm_off: usize,
+    lm_head: MatrixRef,
+    stop_tokens: Vec<u32>,
+}
+
+fn require_matrix(mapped: &MappedGguf, name: &str) -> Result<MatrixRef, String> {
+    let t = mapped
+        .file
+        .tensor(name)
+        .ok_or_else(|| format!("missing required GGUF tensor: {name}"))?;
+    let kind = QuantGemvKind::from_ggml_type(t.dtype)
+        .ok_or_else(|| format!("unsupported matrix dtype {} for tensor {name}", t.dtype))?;
+    let offset = mapped
+        .tensor_file_offset(name)
+        .ok_or_else(|| format!("invalid file offset for tensor {name}"))?;
+    Ok(MatrixRef { offset, kind })
+}
+
+fn require_f32_norm_offset(mapped: &MappedGguf, name: &str) -> Result<usize, String> {
+    let t = mapped
+        .file
+        .tensor(name)
+        .ok_or_else(|| format!("missing required GGUF norm tensor: {name}"))?;
+    if t.dtype != GgmlType::F32 {
+        return Err(format!(
+            "expected F32 norm weight for {name}, found {}",
+            t.dtype
+        ));
+    }
+    mapped
+        .tensor_file_offset(name)
+        .ok_or_else(|| format!("invalid file offset for tensor {name}"))
+}
+
+fn validate_llama_config(tcfg: &TransformerConfig) -> Result<(), String> {
+    if tcfg.architecture != "llama" {
+        return Err(format!(
+            "unsupported GGUF architecture '{}' (current minimal runner supports 'llama' / SmolLM2-135M-Instruct)",
+            tcfg.architecture
+        ));
+    }
+    if tcfg.expert_count.is_some() {
+        return Err("MoE GGUF models are not yet enabled in minimal GgufRunner".to_string());
+    }
+    if tcfg.hidden_size == 0
+        || tcfg.num_heads == 0
+        || tcfg.num_kv_heads == 0
+        || !tcfg.hidden_size.is_multiple_of(tcfg.num_heads)
+    {
+        return Err("invalid transformer head/hidden dimensions in GGUF metadata".to_string());
+    }
+    Ok(())
+}
+
+impl GgufRunner {
+    pub fn load<P: AsRef<Path>>(
+        ctx: &MetalContext,
+        path: P,
+        max_seq_len: usize,
+    ) -> Result<Self, String> {
+        let mapped = MappedGguf::open(path).map_err(|e| format!("failed to open GGUF: {e}"))?;
+        let tcfg = mapped
+            .file
+            .transformer_config()
+            .ok_or_else(|| "GGUF missing standard transformer metadata keys".to_string())?;
+        validate_llama_config(&tcfg)?;
+
+        let tokenizer = Tokenizer::from_gguf(&mapped.file)?;
+
+        let emb_tensor = mapped
+            .file
+            .tensor("token_embd.weight")
+            .ok_or_else(|| "missing required GGUF tensor: token_embd.weight".to_string())?;
+        if emb_tensor.dims.len() < 2 {
+            return Err("token_embd.weight must be 2D".to_string());
+        }
+        let emb_cols = emb_tensor.dims[0] as usize;
+        let vocab_size = emb_tensor.dims[1] as usize;
+        if emb_cols != tcfg.hidden_size {
+            return Err(format!(
+                "token_embd.weight dim[0]={emb_cols} != hidden_size={}",
+                tcfg.hidden_size
+            ));
+        }
+        let emb_dtype = emb_tensor.dtype;
+        let emb_offset = mapped
+            .tensor_file_offset("token_embd.weight")
+            .ok_or_else(|| "invalid token_embd.weight offset".to_string())?;
+        let emb_row_bytes = emb_dtype
+            .tensor_bytes(tcfg.hidden_size as u64)
+            .ok_or_else(|| format!("unsupported token_embd.weight dtype {emb_dtype}"))?
+            as usize;
+
+        // Tied embeddings: SmolLM2-135M-Instruct omits `output.weight` and reuses `token_embd.weight`.
+        let lm_head = if mapped.file.tensor("output.weight").is_some() {
+            require_matrix(&mapped, "output.weight")?
+        } else {
+            require_matrix(&mapped, "token_embd.weight")?
+        };
+        let output_norm_off = require_f32_norm_offset(&mapped, "output_norm.weight")?;
+
+        let mut layers = Vec::with_capacity(tcfg.num_layers);
+        for i in 0..tcfg.num_layers {
+            layers.push(LayerRefs {
+                attn_norm_off: require_f32_norm_offset(
+                    &mapped,
+                    &format!("blk.{i}.attn_norm.weight"),
+                )?,
+                wq: require_matrix(&mapped, &format!("blk.{i}.attn_q.weight"))?,
+                wk: require_matrix(&mapped, &format!("blk.{i}.attn_k.weight"))?,
+                wv: require_matrix(&mapped, &format!("blk.{i}.attn_v.weight"))?,
+                wo: require_matrix(&mapped, &format!("blk.{i}.attn_output.weight"))?,
+                ffn_norm_off: require_f32_norm_offset(
+                    &mapped,
+                    &format!("blk.{i}.ffn_norm.weight"),
+                )?,
+                w_gate: require_matrix(&mapped, &format!("blk.{i}.ffn_gate.weight"))?,
+                w_up: require_matrix(&mapped, &format!("blk.{i}.ffn_up.weight"))?,
+                w_down: require_matrix(&mapped, &format!("blk.{i}.ffn_down.weight"))?,
+            });
+        }
+
+        // Zero-copy Metal view over the entire read-only mmap region.
+        let weights_buf = unsafe {
+            ctx.wrap_nocopy_buffer(mapped.mmap.as_ptr(), mapped.mmap.page_aligned_len())
+        }?;
+
+        let mut stop_tokens = vec![tokenizer.eos_id];
+        for special in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>"] {
+            if let Some(id) = tokenizer.token_id(special)
+                && !stop_tokens.contains(&id)
+            {
+                stop_tokens.push(id);
+            }
+        }
+
+        let cfg = DecodeModelConfig {
+            vocab_size,
+            hidden_size: tcfg.hidden_size,
+            intermediate_size: tcfg.intermediate_size,
+            num_layers: tcfg.num_layers,
+            num_heads: tcfg.num_heads,
+            num_kv_heads: tcfg.num_kv_heads,
+            max_seq_len,
+            rms_norm_eps: tcfg.rms_norm_eps,
+            rope_theta: tcfg.rope_theta,
+            rope_neox: false, // Standard GGUF `llama` weights use interleaved RoPE pairs
+            swiglu_clamp: 0.0,
+        };
+
+        Ok(Self {
+            weights_buf,
+            mapped,
+            tokenizer,
+            cfg,
+            emb_dtype,
+            emb_offset,
+            emb_row_bytes,
+            layers,
+            output_norm_off,
+            lm_head,
+            stop_tokens,
+        })
+    }
+
+    pub fn forward_token(
+        &self,
+        ctx: &MetalContext,
+        state: &mut DecodeState,
+        token_id: u32,
+        pos: usize,
+    ) -> Result<u32, String> {
+        let cfg = self.cfg;
+        if pos >= cfg.max_seq_len {
+            return Err(format!("pos {pos} exceeds max_seq_len {}", cfg.max_seq_len));
+        }
+        let tok_idx = token_id as usize;
+        if tok_idx >= cfg.vocab_size {
+            return Err(format!(
+                "token_id {tok_idx} out of range (vocab_size={})",
+                cfg.vocab_size
+            ));
+        }
+
+        let d = cfg.hidden_size;
+        let kv_d = cfg.kv_dim();
+        let hd = cfg.head_dim();
+        let ffn = cfg.intermediate_size;
+        let scale = 1.0 / (hd as f32).sqrt();
+
+        // 1. Dequantize one embedding row from the mmap file into unified memory `state.x`
+        let row_start = self.emb_offset + tok_idx * self.emb_row_bytes;
+        let row_bytes = self
+            .mapped
+            .mmap
+            .as_slice()
+            .get(row_start..row_start + self.emb_row_bytes)
+            .ok_or_else(|| "embedding row out of file bounds".to_string())?;
+        dequantize_row_to_f32(self.emb_dtype, row_bytes, state.x.as_f32_slice_mut())?;
+
+        // 2. Encode all Transformer layers + LM head into a single Metal command buffer
+        ctx.batch_begin()?;
+        let step_res: Result<(), String> = (|| {
+            for (layer_idx, layer) in self.layers.iter().enumerate() {
+                ctx.rmsnorm_with_config(
+                    &state.x,
+                    &self.weights_buf,
+                    &mut state.x_norm,
+                    RmsNormConfig {
+                        n_rows: 1,
+                        dim: d as u32,
+                        eps: cfg.rms_norm_eps,
+                        w_byte_offset: layer.attn_norm_off,
+                    },
+                )?;
+
+                self.dispatch_proj(ctx, layer.wq, d, d, &state.x_norm, &mut state.q)?;
+                self.dispatch_proj(ctx, layer.wk, kv_d, d, &state.x_norm, &mut state.k)?;
+                self.dispatch_proj(ctx, layer.wv, kv_d, d, &state.x_norm, &mut state.v)?;
+
+                ctx.rope(
+                    &mut state.q,
+                    cfg.num_heads as u32,
+                    hd as u32,
+                    pos as u32,
+                    cfg.rope_theta,
+                    cfg.rope_neox,
+                )?;
+                ctx.rope(
+                    &mut state.k,
+                    cfg.num_kv_heads as u32,
+                    hd as u32,
+                    pos as u32,
+                    cfg.rope_theta,
+                    cfg.rope_neox,
+                )?;
+
+                ctx.kv_write(
+                    &state.k,
+                    &state.v,
+                    &mut state.k_caches[layer_idx],
+                    &mut state.v_caches[layer_idx],
+                    kv_d as u32,
+                    pos as u32,
+                )?;
+
+                ctx.gqa_decode(
+                    &state.q,
+                    &state.k_caches[layer_idx],
+                    &state.v_caches[layer_idx],
+                    &mut state.attn_out,
+                    GqaConfig {
+                        n_heads: cfg.num_heads as u32,
+                        n_kv_heads: cfg.num_kv_heads as u32,
+                        head_dim: hd as u32,
+                        seq_len: (pos + 1) as u32,
+                        scale,
+                    },
+                )?;
+
+                self.dispatch_proj(ctx, layer.wo, d, d, &state.attn_out, &mut state.proj_out)?;
+                ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
+
+                ctx.rmsnorm_with_config(
+                    &state.x,
+                    &self.weights_buf,
+                    &mut state.x_norm,
+                    RmsNormConfig {
+                        n_rows: 1,
+                        dim: d as u32,
+                        eps: cfg.rms_norm_eps,
+                        w_byte_offset: layer.ffn_norm_off,
+                    },
+                )?;
+
+                self.dispatch_proj(ctx, layer.w_gate, ffn, d, &state.x_norm, &mut state.gate)?;
+                self.dispatch_proj(ctx, layer.w_up, ffn, d, &state.x_norm, &mut state.up)?;
+                ctx.swiglu(
+                    &state.gate,
+                    &state.up,
+                    &mut state.act,
+                    ffn as u32,
+                    cfg.swiglu_clamp,
+                )?;
+                self.dispatch_proj(ctx, layer.w_down, d, ffn, &state.act, &mut state.proj_out)?;
+                ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
+            }
+
+            ctx.rmsnorm_with_config(
+                &state.x,
+                &self.weights_buf,
+                &mut state.x_norm,
+                RmsNormConfig {
+                    n_rows: 1,
+                    dim: d as u32,
+                    eps: cfg.rms_norm_eps,
+                    w_byte_offset: self.output_norm_off,
+                },
+            )?;
+
+            self.dispatch_proj(
+                ctx,
+                self.lm_head,
+                cfg.vocab_size,
+                d,
+                &state.x_norm,
+                &mut state.logits,
+            )?;
+            Ok(())
+        })();
+
+        let commit_res = ctx.batch_commit_wait();
+        step_res?;
+        commit_res?;
+
+        let logits = state.logits.as_f32_slice();
+        let mut best_id = 0u32;
+        let mut best_val = f32::NEG_INFINITY;
+        for (i, &v) in logits.iter().enumerate() {
+            if v > best_val {
+                best_val = v;
+                best_id = i as u32;
+            }
+        }
+        Ok(best_id)
+    }
+
+    fn dispatch_proj(
+        &self,
+        ctx: &MetalContext,
+        mat: MatrixRef,
+        out_dim: usize,
+        in_dim: usize,
+        x: &MetalBuffer,
+        y: &mut MetalBuffer,
+    ) -> Result<(), String> {
+        ctx.quant_gemv(
+            mat.kind,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: mat.offset,
+                warmup_iters: 0,
+                bench_iters: 1,
+            },
+            &self.weights_buf,
+            x,
+            y,
+        )?;
+        Ok(())
+    }
+
+    /// Runs greedy prefill + autoregressive token generation, streaming decoded UTF-8 pieces
+    /// to `on_piece`.
+    pub fn generate_greedy<F>(
+        &self,
+        ctx: &MetalContext,
+        prompt: &str,
+        max_tokens: usize,
+        mut on_piece: F,
+    ) -> Result<(Vec<u32>, GenerateStats), String>
+    where
+        F: FnMut(&str),
+    {
+        let mut prompt_ids = self.tokenizer.encode(prompt, true);
+        if prompt_ids.is_empty() {
+            prompt_ids.push(self.tokenizer.bos_id.unwrap_or(0));
+        }
+        if prompt_ids.len() + max_tokens > self.cfg.max_seq_len {
+            return Err(format!(
+                "prompt ({}) + max_tokens ({max_tokens}) exceeds max_seq_len ({})",
+                prompt_ids.len(),
+                self.cfg.max_seq_len
+            ));
+        }
+
+        let mut state = DecodeState::new(ctx, self.cfg)?;
+
+        // Prefill prompt tokens sequentially into KV cache
+        let t_prefill = Instant::now();
+        let mut next_tok = 0u32;
+        for (pos, &tok) in prompt_ids.iter().enumerate() {
+            next_tok = self.forward_token(ctx, &mut state, tok, pos)?;
+        }
+        let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
+
+        let t_decode = Instant::now();
+        let mut generated = Vec::with_capacity(max_tokens);
+        let mut pending_bytes: Vec<u8> = Vec::new();
+
+        for step in 0..max_tokens {
+            if self.stop_tokens.contains(&next_tok) {
+                break;
+            }
+            generated.push(next_tok);
+            pending_bytes.extend_from_slice(&self.tokenizer.decode_token_bytes(next_tok));
+            if let Ok(valid) = std::str::from_utf8(&pending_bytes) {
+                on_piece(valid);
+                pending_bytes.clear();
+            }
+
+            if step + 1 == max_tokens {
+                break;
+            }
+            let pos = prompt_ids.len() + step;
+            next_tok = self.forward_token(ctx, &mut state, next_tok, pos)?;
+        }
+        if !pending_bytes.is_empty() {
+            on_piece(&String::from_utf8_lossy(&pending_bytes));
+        }
+        let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
+
+        let generated_tokens = generated.len();
+        Ok((
+            generated,
+            GenerateStats {
+                prompt_tokens: prompt_ids.len(),
+                generated_tokens,
+                prefill_ms,
+                decode_ms,
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roton_core::quant::{q4_0_gemv_cpu, q8_0_gemv_cpu, quantize_q4_0, quantize_q8_0};
+    use std::io::Write;
+
+    fn push_str(buf: &mut Vec<u8>, s: &str) {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    fn push_kv_str(buf: &mut Vec<u8>, key: &str, val: &str) {
+        push_str(buf, key);
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        push_str(buf, val);
+    }
+
+    fn push_kv_u32(buf: &mut Vec<u8>, key: &str, val: u32) {
+        push_str(buf, key);
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    }
+
+    fn push_kv_f32(buf: &mut Vec<u8>, key: &str, val: f32) {
+        push_str(buf, key);
+        buf.extend_from_slice(&6u32.to_le_bytes());
+        buf.extend_from_slice(&val.to_bits().to_le_bytes());
+    }
+
+    fn push_kv_bool(buf: &mut Vec<u8>, key: &str, val: bool) {
+        push_str(buf, key);
+        buf.extend_from_slice(&7u32.to_le_bytes());
+        buf.push(u8::from(val));
+    }
+
+    fn push_kv_str_array(buf: &mut Vec<u8>, key: &str, vals: &[String]) {
+        push_str(buf, key);
+        buf.extend_from_slice(&9u32.to_le_bytes());
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        buf.extend_from_slice(&(vals.len() as u64).to_le_bytes());
+        for s in vals {
+            push_str(buf, s);
+        }
+    }
+
+    fn det_vec(len: usize, seed: usize, scale: f32) -> Vec<f32> {
+        (0..len)
+            .map(|i| {
+                let x = ((i.wrapping_mul(31).wrapping_add(seed * 17)) % 41) as f32 - 20.0;
+                x * scale
+            })
+            .collect()
+    }
+
+    fn f32_to_le_bytes(vals: &[f32]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(vals.len() * 4);
+        for &v in vals {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn synthetic_smollm2_style_gguf_runner_matches_cpu_end_to_end() {
+        // Synthetic Llama GGUF matching SmolLM2-135M-Instruct conventions:
+        // - `general.architecture = "llama"`, `tokenizer.ggml.model = "gpt2"`, tied `token_embd.weight`
+        // - Non-256-multiple hidden_size = 96 (like SmolLM2's 576: multiple of 32, not 256!)
+        // - GQA: 3 query heads, 1 KV head (ratio 3:1, matching SmolLM2's 9:3!)
+        let vocab_size = 32usize;
+        let hidden = 96usize;
+        let ffn = 128usize;
+        let num_heads = 3usize;
+        let num_kv_heads = 1usize;
+        let head_dim = hidden / num_heads; // 32
+        let kv_dim = num_kv_heads * head_dim; // 32
+        let eps = 1e-5f32;
+        let theta = 100000.0f32;
+
+        // Build vocab containing ASCII bytes needed for "hi" plus EOS at id 0
+        let mut vocab: Vec<String> = (0..vocab_size).map(|i| format!("t{i}")).collect();
+        vocab[0] = "<|im_end|>".to_string();
+        vocab[1] = "h".to_string();
+        vocab[2] = "i".to_string();
+        vocab[3] = "hi".to_string();
+        let merges = vec!["h i".to_string()];
+
+        // Build tensor payloads (aligned to 32 bytes each)
+        let emb_f32 = det_vec(vocab_size * hidden, 3, 0.04);
+        let emb_q8 = quantize_q8_0(&emb_f32);
+        let attn_norm = det_vec(hidden, 11, 0.01)
+            .into_iter()
+            .map(|v| 1.0 + v)
+            .collect::<Vec<_>>();
+        let wq = quantize_q4_0(&det_vec(hidden * hidden, 12, 0.03));
+        let wk = quantize_q4_0(&det_vec(kv_dim * hidden, 13, 0.03));
+        let wv = quantize_q4_0(&det_vec(kv_dim * hidden, 14, 0.03));
+        let wo = quantize_q4_0(&det_vec(hidden * hidden, 15, 0.03));
+        let ffn_norm = det_vec(hidden, 16, 0.01)
+            .into_iter()
+            .map(|v| 1.0 + v)
+            .collect::<Vec<_>>();
+        let wg = quantize_q4_0(&det_vec(ffn * hidden, 17, 0.03));
+        let wu = quantize_q4_0(&det_vec(ffn * hidden, 18, 0.03));
+        let wd = quantize_q4_0(&det_vec(hidden * ffn, 19, 0.03));
+        let out_norm = vec![1.0f32; hidden];
+
+        let tensor_specs: Vec<(&str, Vec<u64>, GgmlType, Vec<u8>)> = vec![
+            (
+                "token_embd.weight",
+                vec![hidden as u64, vocab_size as u64],
+                GgmlType::Q8_0,
+                emb_q8.clone(),
+            ),
+            (
+                "blk.0.attn_norm.weight",
+                vec![hidden as u64],
+                GgmlType::F32,
+                f32_to_le_bytes(&attn_norm),
+            ),
+            (
+                "blk.0.attn_q.weight",
+                vec![hidden as u64, hidden as u64],
+                GgmlType::Q4_0,
+                wq.clone(),
+            ),
+            (
+                "blk.0.attn_k.weight",
+                vec![hidden as u64, kv_dim as u64],
+                GgmlType::Q4_0,
+                wk.clone(),
+            ),
+            (
+                "blk.0.attn_v.weight",
+                vec![hidden as u64, kv_dim as u64],
+                GgmlType::Q4_0,
+                wv.clone(),
+            ),
+            (
+                "blk.0.attn_output.weight",
+                vec![hidden as u64, hidden as u64],
+                GgmlType::Q4_0,
+                wo.clone(),
+            ),
+            (
+                "blk.0.ffn_norm.weight",
+                vec![hidden as u64],
+                GgmlType::F32,
+                f32_to_le_bytes(&ffn_norm),
+            ),
+            (
+                "blk.0.ffn_gate.weight",
+                vec![hidden as u64, ffn as u64],
+                GgmlType::Q4_0,
+                wg.clone(),
+            ),
+            (
+                "blk.0.ffn_up.weight",
+                vec![hidden as u64, ffn as u64],
+                GgmlType::Q4_0,
+                wu.clone(),
+            ),
+            (
+                "blk.0.ffn_down.weight",
+                vec![ffn as u64, hidden as u64],
+                GgmlType::Q4_0,
+                wd.clone(),
+            ),
+            (
+                "output_norm.weight",
+                vec![hidden as u64],
+                GgmlType::F32,
+                f32_to_le_bytes(&out_norm),
+            ),
+        ];
+
+        // Serialize GGUF v3 file
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&(tensor_specs.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&13u64.to_le_bytes()); // 13 KV entries
+
+        push_kv_str(&mut buf, "general.architecture", "llama");
+        push_kv_u32(&mut buf, "llama.embedding_length", hidden as u32);
+        push_kv_u32(&mut buf, "llama.block_count", 1);
+        push_kv_u32(&mut buf, "llama.attention.head_count", num_heads as u32);
+        push_kv_u32(
+            &mut buf,
+            "llama.attention.head_count_kv",
+            num_kv_heads as u32,
+        );
+        push_kv_u32(&mut buf, "llama.feed_forward_length", ffn as u32);
+        push_kv_f32(&mut buf, "llama.attention.layer_norm_rms_epsilon", eps);
+        push_kv_f32(&mut buf, "llama.rope.freq_base", theta);
+        push_kv_str(&mut buf, "tokenizer.ggml.model", "gpt2");
+        push_kv_str_array(&mut buf, "tokenizer.ggml.tokens", &vocab);
+        push_kv_str_array(&mut buf, "tokenizer.ggml.merges", &merges);
+        push_kv_u32(&mut buf, "tokenizer.ggml.eos_token_id", 0);
+        push_kv_bool(&mut buf, "tokenizer.ggml.add_bos_token", false);
+
+        let mut data = Vec::new();
+        for (name, dims, dtype, payload) in &tensor_specs {
+            let off = data.len() as u64;
+            push_str(&mut buf, name);
+            buf.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+            for &d in dims {
+                buf.extend_from_slice(&d.to_le_bytes());
+            }
+            buf.extend_from_slice(&dtype.to_u32().to_le_bytes());
+            buf.extend_from_slice(&off.to_le_bytes());
+
+            data.extend_from_slice(payload);
+            let pad = (32 - (data.len() % 32)) % 32;
+            data.resize(data.len() + pad, 0);
+        }
+        let hdr_pad = (32 - (buf.len() % 32)) % 32;
+        buf.resize(buf.len() + hdr_pad, 0);
+        buf.extend_from_slice(&data);
+
+        let path =
+            std::env::temp_dir().join(format!("roton_smollm2_test_{}.gguf", std::process::id()));
+        {
+            let mut f = std::fs::File::create(&path).unwrap();
+            f.write_all(&buf).unwrap();
+        }
+
+        let ctx = MetalContext::new().expect("MetalContext");
+        let runner = GgufRunner::load(&ctx, &path, 32).expect("load synthetic SmolLM2 GGUF");
+        assert_eq!(runner.cfg.hidden_size, hidden);
+        assert_eq!(runner.cfg.vocab_size, vocab_size);
+
+        let mut streamed = String::new();
+        let (gpu_tokens, stats) = runner
+            .generate_greedy(&ctx, "hi", 3, |piece| streamed.push_str(piece))
+            .expect("generate_greedy");
+        assert_eq!(stats.prompt_tokens, 1); // "h"+"i" merged into token 3 ("hi")
+        assert!(!gpu_tokens.is_empty());
+
+        // CPU reference pass for token 3 ("hi") -> 3 greedy steps
+        let rms = |x: &[f32], w: &[f32]| -> Vec<f32> {
+            let ms = x.iter().map(|v| v * v).sum::<f32>() / (x.len() as f32);
+            let inv = 1.0 / (ms + eps).sqrt();
+            x.iter().zip(w).map(|(a, b)| a * inv * b).collect()
+        };
+        let rope_interleaved = |x: &mut [f32], nh: usize, pos: usize| {
+            let half = head_dim / 2;
+            for h in 0..nh {
+                for j in 0..half {
+                    let freq = theta.powf(-2.0 * (j as f32) / (head_dim as f32));
+                    let ang = (pos as f32) * freq;
+                    let (c, s) = (ang.cos(), ang.sin());
+                    let v0 = x[h * head_dim + j * 2];
+                    let v1 = x[h * head_dim + j * 2 + 1];
+                    x[h * head_dim + j * 2] = v0 * c - v1 * s;
+                    x[h * head_dim + j * 2 + 1] = v0 * s + v1 * c;
+                }
+            }
+        };
+
+        let emb_row_bytes = GgmlType::Q8_0.tensor_bytes(hidden as u64).unwrap() as usize;
+        let mut kc = vec![0.0f32; 32 * kv_dim];
+        let mut vc = vec![0.0f32; 32 * kv_dim];
+        let mut tok = 3u32;
+        let mut cpu_tokens = Vec::new();
+        let scale = 1.0 / (head_dim as f32).sqrt();
+
+        for step in 0..3 {
+            let mut x = vec![0.0f32; hidden];
+            let r0 = (tok as usize) * emb_row_bytes;
+            dequantize_row_to_f32(GgmlType::Q8_0, &emb_q8[r0..r0 + emb_row_bytes], &mut x).unwrap();
+
+            let xn = rms(&x, &attn_norm);
+            let mut q = q4_0_gemv_cpu(&wq, &xn, hidden, hidden);
+            let mut k = q4_0_gemv_cpu(&wk, &xn, kv_dim, hidden);
+            let v = q4_0_gemv_cpu(&wv, &xn, kv_dim, hidden);
+            rope_interleaved(&mut q, num_heads, step);
+            rope_interleaved(&mut k, num_kv_heads, step);
+            kc[step * kv_dim..(step + 1) * kv_dim].copy_from_slice(&k);
+            vc[step * kv_dim..(step + 1) * kv_dim].copy_from_slice(&v);
+
+            let mut attn = vec![0.0f32; hidden];
+            let seq = step + 1;
+            for h in 0..num_heads {
+                let mut scores = vec![0.0f32; seq];
+                let mut m = f32::NEG_INFINITY;
+                for (t, sc) in scores.iter_mut().enumerate() {
+                    let mut dot = 0.0f32;
+                    for j in 0..head_dim {
+                        dot += q[h * head_dim + j] * kc[t * kv_dim + j];
+                    }
+                    *sc = dot * scale;
+                    m = m.max(*sc);
+                }
+                let exps: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
+                let denom: f32 = exps.iter().sum();
+                for (t, &wt) in exps.iter().enumerate() {
+                    let p = wt / denom;
+                    for j in 0..head_dim {
+                        attn[h * head_dim + j] += p * vc[t * kv_dim + j];
+                    }
+                }
+            }
+            let o = q4_0_gemv_cpu(&wo, &attn, hidden, hidden);
+            for (xi, oi) in x.iter_mut().zip(&o) {
+                *xi += oi;
+            }
+
+            let xn2 = rms(&x, &ffn_norm);
+            let gate = q4_0_gemv_cpu(&wg, &xn2, ffn, hidden);
+            let up = q4_0_gemv_cpu(&wu, &xn2, ffn, hidden);
+            let act: Vec<f32> = gate
+                .iter()
+                .zip(&up)
+                .map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u)
+                .collect();
+            let down = q4_0_gemv_cpu(&wd, &act, hidden, ffn);
+            for (xi, di) in x.iter_mut().zip(&down) {
+                *xi += di;
+            }
+
+            let xfin = rms(&x, &out_norm);
+            let logits = q8_0_gemv_cpu(&emb_q8, &xfin, vocab_size, hidden);
+            let next = logits
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0 as u32;
+            if next == 0 {
+                break;
+            }
+            cpu_tokens.push(next);
+            tok = next;
+        }
+
+        assert_eq!(gpu_tokens, cpu_tokens);
+        assert_eq!(streamed, runner.tokenizer.decode(&cpu_tokens));
+
+        drop(runner);
+        let _ = std::fs::remove_file(&path);
+    }
+}
