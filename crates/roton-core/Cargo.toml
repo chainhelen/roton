@@ -1,0 +1,10 @@
+[package]
+name = "roton-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core GGUF loader, quantization primitives, and memory planner for roton"
+
+[dependencies]

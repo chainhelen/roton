@@ -1,0 +1,16 @@
+[package]
+name = "roton"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-friction Rust + Metal 4 / MPP inference engine for Apple Silicon"
+
+[[bin]]
+name = "roton"
+path = "src/main.rs"
+
+[dependencies]
+roton-core = { path = "../roton-core" }
+roton-metal = { path = "../roton-metal" }
