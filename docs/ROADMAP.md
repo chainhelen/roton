@@ -12,9 +12,10 @@ Each milestone has a concrete, measurable exit criterion before moving to the ne
 - [x] GGUF v2/v3 metadata & tensor parser + unified memory fit planner
 
 ## Milestone 1 — First Real Tokens End-to-End (`v0.2.0` · Weeks 1–2)
-- [ ] Zero-copy `mmap` GGUF weight loader → page-aligned `MTLBuffer` (`newBufferWithBytesNoCopy`)
-- [ ] Core Metal 3 + Metal 4 kernels: `Q4_K` / `Q8_0` decode GEMV, `RMSNorm`, `RoPE`, `SiLU/SwiGLU`, `Softmax`
-- [ ] Native `int4b_format` MPP `matmul2d` prefill kernel benchmarked on M5 Pro
+- [x] Zero-copy `mmap` GGUF weight loader → page-aligned `MTLBuffer` (`newBufferWithBytesNoCopy`)
+- [x] Core Metal 3 + Metal 4 kernels: `Q4_0` / `Q8_0` decode GEMV (`239.8 GB/s` on M5 Pro), `RMSNorm`, `RoPE`, `Clamped SwiGLU`, online-softmax `GQA Decode Attention`, W8A16 MPP (`16.12 TFLOPS`)
+- [ ] `Q4_K` / `Q6_K` decode GEMV & native `int4b_format` MPP `matmul2d` prefill
+- [x] End-to-end multi-layer quantized GPU Transformer decode pipeline with 4-token autoregressive CPU parity test
 - [ ] FP16 & Q8_0 KV Cache + split-K decode attention + flash-style prefill attention
 - [ ] BPE tokenizer (loaded directly from GGUF metadata) + greedy/top-p sampler
 - **Exit criterion:** Greedy token-for-token parity vs `llama.cpp` on a small dense GGUF (Qwen2.5/3 1.5B–7B) + `roton bench` beats `llama.cpp` on M5 prefill.

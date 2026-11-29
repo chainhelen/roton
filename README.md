@@ -31,12 +31,13 @@
 
 Verified locally with `cargo run --release -- bench` (FP16 → FP32 GEMM, runtime-compiled MSL, checked against CPU FP32 reference):
 
-| Backend Path | Shape (`M × N × K`) | GPU Time | Throughput | Speedup | Max Abs Diff |
-|---|---:|---:|---:|---:|---:|
-| Metal 3 (`simdgroup_matrix`, M1–M5 fallback) | 2048 × 2048 × 2048 | 4.12 ms | 4.17 TFLOPS | 1.00× | — |
-| **Metal 4 / MPP (`matmul2d`, M5 Neural Accel)** | 2048 × 2048 × 2048 | **1.08 ms** | **15.95 TFLOPS** | **3.83×** | `6.26e-7` |
-| Metal 3 (`simdgroup_matrix`) | 4096 × 4096 × 4096 | 35.13 ms | 3.91 TFLOPS | 1.00× | — |
-| **Metal 4 / MPP (`matmul2d`)** | 4096 × 4096 × 4096 | **12.12 ms** | **11.34 TFLOPS** | **2.90×** | `1.59e-6` |
+| Workload / Kernel Path | Shape | GPU Time | Throughput / Bandwidth | Speedup | Parity |
+|---|---|---:|---:|---:|---:|
+| Prefill · Metal 3 (`simdgroup_matrix`, M1–M5 fallback) | 2048 × 2048 × 2048 | 4.08 ms | 4.21 TFLOPS | 1.00× | CPU ref |
+| **Prefill · Metal 4 / MPP FP16 (`matmul2d`)** | 2048 × 2048 × 2048 | **1.06 ms** | **16.14 TFLOPS** | **3.84×** | `6.26e-7` |
+| **Prefill · Metal 4 / MPP W8A16 (`half × int8`)** | 2048 × 2048 × 2048 | **1.07 ms** | **16.12 TFLOPS** | **3.83×** | `< 1e-2` |
+| Decode · `Q8_0` GEMV (zero-copy unified memory) | 14336 × 4096 | 0.398 ms | **156.9 GB/s** | — | `< 1e-4` |
+| **Decode · `Q4_0` GEMV (zero-copy unified memory)** | 14336 × 4096 | **0.138 ms** | **239.8 GB/s** | — | `< 1e-4` |
 
 ## Hardware Dispatch
 

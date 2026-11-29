@@ -9,21 +9,22 @@ struct RotonDeviceInfo {
     uint64_t physical_memory_bytes;
     int32_t has_unified_memory;
     int32_t supports_metal4;
-    int32_t gpu_family; // 9 = Apple9 (M3/M4), 10 = Apple10 (M5)
+    int32_t gpu_family;
 };
 
-struct RotonGemmResult {
+struct RotonTimingResult {
     int32_t ok;
     double avg_gpu_ms;
     double avg_wall_ms;
     char error_msg[256];
 };
 
-struct GemmParams {
-    uint32_t M;
-    uint32_t N;
-    uint32_t K;
-};
+struct GemmParams { uint32_t M; uint32_t N; uint32_t K; };
+struct RmsNormParams { uint32_t dim; float eps; };
+struct RopeParams { uint32_t head_dim; uint32_t pos; float theta; uint32_t neox; };
+struct SwiGluParams { uint32_t n; float clamp_limit; };
+struct GemvParams { uint32_t out_dim; uint32_t in_dim; };
+struct AttnDecodeParams { uint32_t n_heads; uint32_t n_kv_heads; uint32_t head_dim; uint32_t seq_len; float scale; };
 
 static bool is_macos_26_or_newer() {
     NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
@@ -38,6 +39,48 @@ static void copy_err(char* dst, size_t cap, NSString* msg) {
     dst[cap - 1] = '\0';
 }
 
+struct RotonMetalCtx {
+    id<MTLDevice> dev;
+    id<MTLCommandQueue> queue;
+    id<MTLComputePipelineState> pso_gemm_m3;
+    id<MTLComputePipelineState> pso_gemm_mpp_f16;
+    id<MTLComputePipelineState> pso_gemm_mpp_w8a16;
+    id<MTLComputePipelineState> pso_rmsnorm;
+    id<MTLComputePipelineState> pso_rope;
+    id<MTLComputePipelineState> pso_swiglu;
+    id<MTLComputePipelineState> pso_add_residual;
+    id<MTLComputePipelineState> pso_q8_0_gemv;
+    id<MTLComputePipelineState> pso_q4_0_gemv;
+    id<MTLComputePipelineState> pso_gqa_decode;
+    int32_t supports_metal4;
+};
+
+struct RotonMetalBuf {
+    id<MTLBuffer> buf;
+    size_t len;
+};
+
+static id<MTLComputePipelineState> make_pso(
+    id<MTLDevice> dev,
+    id<MTLLibrary> lib,
+    NSString* fn_name,
+    char* err_out,
+    size_t err_cap
+) {
+    NSError* err = nil;
+    id<MTLFunction> fn = [lib newFunctionWithName:fn_name];
+    if (!fn) {
+        copy_err(err_out, err_cap, [NSString stringWithFormat:@"kernel not found: %@", fn_name]);
+        return nil;
+    }
+    id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fn error:&err];
+    if (!pso) {
+        copy_err(err_out, err_cap, err ? [err localizedDescription] : @"pipeline creation failed");
+        return nil;
+    }
+    return pso;
+}
+
 extern "C" int32_t roton_metal_probe(RotonDeviceInfo* out) {
     @autoreleasepool {
         if (!out) return -1;
@@ -47,9 +90,7 @@ extern "C" int32_t roton_metal_probe(RotonDeviceInfo* out) {
         if (!dev) return -2;
 
         const char* name = [[dev name] UTF8String];
-        if (name) {
-            strncpy(out->name, name, sizeof(out->name) - 1);
-        }
+        if (name) strncpy(out->name, name, sizeof(out->name) - 1);
         out->recommended_working_set_bytes = (uint64_t)[dev recommendedMaxWorkingSetSize];
         out->physical_memory_bytes = (uint64_t)[[NSProcessInfo processInfo] physicalMemory];
         out->has_unified_memory = [dev hasUnifiedMemory] ? 1 : 0;
@@ -58,7 +99,6 @@ extern "C" int32_t roton_metal_probe(RotonDeviceInfo* out) {
         if ([dev supportsFamily:MTLGPUFamilyApple8]) family = 8;
         if ([dev supportsFamily:MTLGPUFamilyApple9]) family = 9;
         if (is_macos_26_or_newer()) {
-            // MTLGPUFamilyApple10 raw value is 1010 on macOS 26+
             if ([dev supportsFamily:(MTLGPUFamily)1010]) family = 10;
             out->supports_metal4 = 1;
         }
@@ -67,131 +107,363 @@ extern "C" int32_t roton_metal_probe(RotonDeviceInfo* out) {
     }
 }
 
-extern "C" void roton_metal_run_gemm(
-    const char* msl_source,
-    const char* fn_name,
-    int32_t use_msl4,
-    uint32_t tile_m,
-    uint32_t tile_n,
-    const uint16_t* a_f16,
-    const uint16_t* b_f16,
-    float* c_f32,
+extern "C" RotonMetalCtx* roton_ctx_create(
+    const char* ops_msl,
+    const char* gemm_m3_msl,
+    const char* gemm_mpp_msl,
+    char* err_out,
+    size_t err_cap
+) {
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) {
+            copy_err(err_out, err_cap, @"no default Metal device");
+            return nullptr;
+        }
+
+        MTLCompileOptions* opts3 = [[MTLCompileOptions alloc] init];
+        opts3.languageVersion = (MTLLanguageVersion)((3u << 16) + 1u);
+
+        NSError* err = nil;
+        id<MTLLibrary> lib_ops = [dev newLibraryWithSource:[NSString stringWithUTF8String:ops_msl]
+                                                   options:opts3
+                                                     error:&err];
+        if (!lib_ops) {
+            copy_err(err_out, err_cap, err ? [err localizedDescription] : @"ops.metal compile failed");
+            return nullptr;
+        }
+
+        id<MTLLibrary> lib_m3 = [dev newLibraryWithSource:[NSString stringWithUTF8String:gemm_m3_msl]
+                                                  options:opts3
+                                                    error:&err];
+        if (!lib_m3) {
+            copy_err(err_out, err_cap, err ? [err localizedDescription] : @"gemm_metal3.metal compile failed");
+            return nullptr;
+        }
+
+        auto* ctx = new RotonMetalCtx();
+        ctx->dev = dev;
+        ctx->queue = [dev newCommandQueue];
+        ctx->supports_metal4 = 0;
+
+        ctx->pso_gemm_m3 = make_pso(dev, lib_m3, @"gemm_f16_metal3", err_out, err_cap);
+        ctx->pso_rmsnorm = make_pso(dev, lib_ops, @"rmsnorm_f32", err_out, err_cap);
+        ctx->pso_rope = make_pso(dev, lib_ops, @"rope_f32", err_out, err_cap);
+        ctx->pso_swiglu = make_pso(dev, lib_ops, @"swiglu_f32", err_out, err_cap);
+        ctx->pso_add_residual = make_pso(dev, lib_ops, @"add_residual_f32", err_out, err_cap);
+        ctx->pso_q8_0_gemv = make_pso(dev, lib_ops, @"q8_0_gemv_f32", err_out, err_cap);
+        ctx->pso_q4_0_gemv = make_pso(dev, lib_ops, @"q4_0_gemv_f32", err_out, err_cap);
+        ctx->pso_gqa_decode = make_pso(dev, lib_ops, @"gqa_attention_decode_f32", err_out, err_cap);
+
+        if (!ctx->pso_gemm_m3 || !ctx->pso_rmsnorm || !ctx->pso_rope || !ctx->pso_swiglu ||
+            !ctx->pso_add_residual || !ctx->pso_q8_0_gemv || !ctx->pso_q4_0_gemv || !ctx->pso_gqa_decode) {
+            delete ctx;
+            return nullptr;
+        }
+
+        if (is_macos_26_or_newer() && gemm_mpp_msl) {
+            MTLCompileOptions* opts4 = [[MTLCompileOptions alloc] init];
+            opts4.languageVersion = (MTLLanguageVersion)(4u << 16);
+            id<MTLLibrary> lib_mpp = [dev newLibraryWithSource:[NSString stringWithUTF8String:gemm_mpp_msl]
+                                                       options:opts4
+                                                         error:&err];
+            if (!lib_mpp) {
+                fprintf(stderr, "[roton-metal] gemm_mpp.metal compile error: %s\n", err ? [[err localizedDescription] UTF8String] : "unknown");
+            } else {
+                ctx->pso_gemm_mpp_f16 = make_pso(dev, lib_mpp, @"gemm_f16_mpp", err_out, err_cap);
+                ctx->pso_gemm_mpp_w8a16 = make_pso(dev, lib_mpp, @"gemm_w8a16_mpp", err_out, err_cap);
+                if (ctx->pso_gemm_mpp_f16) {
+                    ctx->supports_metal4 = 1;
+                }
+            }
+        }
+        return ctx;
+    }
+}
+
+extern "C" void roton_ctx_destroy(RotonMetalCtx* ctx) {
+    @autoreleasepool {
+        delete ctx;
+    }
+}
+
+extern "C" RotonMetalBuf* roton_buf_alloc(RotonMetalCtx* ctx, size_t len) {
+    @autoreleasepool {
+        if (!ctx || len == 0) return nullptr;
+        id<MTLBuffer> b = [ctx->dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+        if (!b) return nullptr;
+        auto* out = new RotonMetalBuf();
+        out->buf = b;
+        out->len = len;
+        return out;
+    }
+}
+
+extern "C" RotonMetalBuf* roton_buf_wrap_nocopy(RotonMetalCtx* ctx, void* page_aligned_ptr, size_t page_aligned_len) {
+    @autoreleasepool {
+        if (!ctx || !page_aligned_ptr || page_aligned_len == 0) return nullptr;
+        id<MTLBuffer> b = [ctx->dev newBufferWithBytesNoCopy:page_aligned_ptr
+                                                      length:page_aligned_len
+                                                     options:MTLResourceStorageModeShared
+                                                 deallocator:nil];
+        if (!b) return nullptr;
+        auto* out = new RotonMetalBuf();
+        out->buf = b;
+        out->len = page_aligned_len;
+        return out;
+    }
+}
+
+extern "C" void* roton_buf_contents(RotonMetalBuf* b) {
+    return b ? [b->buf contents] : nullptr;
+}
+
+extern "C" void roton_buf_destroy(RotonMetalBuf* b) {
+    @autoreleasepool {
+        delete b;
+    }
+}
+
+static void run_bench_loop(
+    id<MTLCommandQueue> queue,
+    uint32_t warmup,
+    uint32_t iters,
+    void (^encode)(id<MTLComputeCommandEncoder>),
+    RotonTimingResult* out
+) {
+    memset(out, 0, sizeof(*out));
+    auto once = [&](double* gpu_ms, double* wall_ms) -> bool {
+        CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        encode(enc);
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        CFTimeInterval t1 = CFAbsoluteTimeGetCurrent();
+        if ([cb status] != MTLCommandBufferStatusCompleted) {
+            copy_err(out->error_msg, sizeof(out->error_msg), cb.error ? [cb.error localizedDescription] : @"Metal command error");
+            return false;
+        }
+        if (gpu_ms) {
+            double g0 = [cb GPUStartTime];
+            double g1 = [cb GPUEndTime];
+            *gpu_ms = (g1 > g0) ? (g1 - g0) * 1000.0 : (t1 - t0) * 1000.0;
+        }
+        if (wall_ms) *wall_ms = (t1 - t0) * 1000.0;
+        return true;
+    };
+
+    for (uint32_t i = 0; i < warmup; ++i) {
+        if (!once(nullptr, nullptr)) return;
+    }
+    uint32_t n = iters > 0 ? iters : 1;
+    double sum_g = 0.0, sum_w = 0.0;
+    for (uint32_t i = 0; i < n; ++i) {
+        double g = 0.0, w = 0.0;
+        if (!once(&g, &w)) return;
+        sum_g += g;
+        sum_w += w;
+    }
+    out->ok = 1;
+    out->avg_gpu_ms = sum_g / (double)n;
+    out->avg_wall_ms = sum_w / (double)n;
+}
+
+extern "C" void roton_op_gemm(
+    RotonMetalCtx* ctx,
+    int32_t mode, // 0=metal3 f16, 1=mpp f16, 2=mpp w8a16
+    RotonMetalBuf* a,
+    RotonMetalBuf* b,
+    RotonMetalBuf* c,
     uint32_t M,
     uint32_t N,
     uint32_t K,
-    uint32_t warmup_iters,
-    uint32_t bench_iters,
-    RotonGemmResult* out
+    uint32_t warmup,
+    uint32_t iters,
+    RotonTimingResult* out
 ) {
     @autoreleasepool {
-        memset(out, 0, sizeof(*out));
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) {
-            copy_err(out->error_msg, sizeof(out->error_msg), @"no default Metal device");
-            return;
+        id<MTLComputePipelineState> pso = nil;
+        uint32_t tm = 32, tn = 32;
+        if (mode == 0) {
+            pso = ctx->pso_gemm_m3;
+            tm = 32; tn = 32;
+        } else if (mode == 1) {
+            pso = ctx->pso_gemm_mpp_f16;
+            tm = 64; tn = 32;
+        } else if (mode == 2) {
+            pso = ctx->pso_gemm_mpp_w8a16;
+            tm = 64; tn = 32;
         }
-
-        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-        if (use_msl4) {
-            if (!is_macos_26_or_newer()) {
-                copy_err(out->error_msg, sizeof(out->error_msg), @"Metal 4 requires macOS 26+");
-                return;
-            }
-            // MTLLanguageVersion4_0 = (4 << 16)
-            opts.languageVersion = (MTLLanguageVersion)(4u << 16);
-        } else {
-            // MTLLanguageVersion3_1 = (3 << 16) + 1
-            opts.languageVersion = (MTLLanguageVersion)((3u << 16) + 1u);
-        }
-
-        NSError* err = nil;
-        NSString* src = [NSString stringWithUTF8String:msl_source];
-        id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
-        if (!lib) {
-            copy_err(out->error_msg, sizeof(out->error_msg), err ? [err localizedDescription] : @"shader compile failed");
-            return;
-        }
-
-        NSString* name = [NSString stringWithUTF8String:fn_name];
-        id<MTLFunction> fn = [lib newFunctionWithName:name];
-        if (!fn) {
-            copy_err(out->error_msg, sizeof(out->error_msg), @"kernel function not found");
-            return;
-        }
-
-        id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fn error:&err];
         if (!pso) {
-            copy_err(out->error_msg, sizeof(out->error_msg), err ? [err localizedDescription] : @"pipeline creation failed");
+            memset(out, 0, sizeof(*out));
+            copy_err(out->error_msg, sizeof(out->error_msg), @"requested GEMM pipeline unavailable on this macOS/GPU");
             return;
         }
-
-        const size_t bytes_a = (size_t)M * (size_t)K * sizeof(uint16_t);
-        const size_t bytes_b = (size_t)K * (size_t)N * sizeof(uint16_t);
-        const size_t bytes_c = (size_t)M * (size_t)N * sizeof(float);
-
-        id<MTLBuffer> buf_a = [dev newBufferWithBytes:a_f16 length:bytes_a options:MTLResourceStorageModeShared];
-        id<MTLBuffer> buf_b = [dev newBufferWithBytes:b_f16 length:bytes_b options:MTLResourceStorageModeShared];
-        id<MTLBuffer> buf_c = [dev newBufferWithLength:bytes_c options:MTLResourceStorageModeShared];
-        if (!buf_a || !buf_b || !buf_c) {
-            copy_err(out->error_msg, sizeof(out->error_msg), @"buffer allocation failed");
-            return;
-        }
-
-        id<MTLCommandQueue> queue = [dev newCommandQueue];
         GemmParams params{M, N, K};
         const NSUInteger simd_w = [pso threadExecutionWidth];
-        const MTLSize tg = MTLSizeMake((N + tile_n - 1) / tile_n, (M + tile_m - 1) / tile_m, 1);
+        const MTLSize tg = MTLSizeMake((N + tn - 1) / tn, (M + tm - 1) / tm, 1);
         const MTLSize tptg = MTLSizeMake(simd_w * 4, 1, 1);
-
-        auto dispatch_once = [&](double* gpu_ms_out, double* wall_ms_out) -> bool {
-            CFTimeInterval t0 = CFAbsoluteTimeGetCurrent();
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        run_bench_loop(ctx->queue, warmup, iters, ^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:pso];
-            [enc setBuffer:buf_a offset:0 atIndex:0];
-            [enc setBuffer:buf_b offset:0 atIndex:1];
-            [enc setBuffer:buf_c offset:0 atIndex:2];
+            [enc setBuffer:a->buf offset:0 atIndex:0];
+            [enc setBuffer:b->buf offset:0 atIndex:1];
+            [enc setBuffer:c->buf offset:0 atIndex:2];
             [enc setBytes:&params length:sizeof(params) atIndex:3];
             [enc dispatchThreadgroups:tg threadsPerThreadgroup:tptg];
-            [enc endEncoding];
-            [cb commit];
-            [cb waitUntilCompleted];
-            CFTimeInterval t1 = CFAbsoluteTimeGetCurrent();
+        }, out);
+    }
+}
 
-            if ([cb status] != MTLCommandBufferStatusCompleted) {
-                copy_err(out->error_msg, sizeof(out->error_msg), cb.error ? [cb.error localizedDescription] : @"command buffer error");
-                return false;
-            }
-            if (gpu_ms_out) {
-                double g0 = [cb GPUStartTime];
-                double g1 = [cb GPUEndTime];
-                *gpu_ms_out = (g1 > g0) ? (g1 - g0) * 1000.0 : (t1 - t0) * 1000.0;
-            }
-            if (wall_ms_out) {
-                *wall_ms_out = (t1 - t0) * 1000.0;
-            }
-            return true;
-        };
-
-        for (uint32_t i = 0; i < warmup_iters; ++i) {
-            if (!dispatch_once(nullptr, nullptr)) return;
+extern "C" void roton_op_rmsnorm(
+    RotonMetalCtx* ctx,
+    RotonMetalBuf* x,
+    RotonMetalBuf* w,
+    RotonMetalBuf* y,
+    uint32_t n_rows,
+    uint32_t dim,
+    float eps,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        RmsNormParams p{dim, eps};
+        uint32_t threads = 256;
+        if (dim < 256) {
+            threads = ((dim + 31) / 32) * 32;
+            if (threads < 32) threads = 32;
         }
+        run_bench_loop(ctx->queue, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_rmsnorm];
+            [enc setBuffer:x->buf offset:0 atIndex:0];
+            [enc setBuffer:w->buf offset:0 atIndex:1];
+            [enc setBuffer:y->buf offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(n_rows, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+        }, out);
+    }
+}
 
-        double total_gpu = 0.0;
-        double total_wall = 0.0;
-        uint32_t iters = bench_iters > 0 ? bench_iters : 1;
-        for (uint32_t i = 0; i < iters; ++i) {
-            double g = 0.0, w = 0.0;
-            if (!dispatch_once(&g, &w)) return;
-            total_gpu += g;
-            total_wall += w;
-        }
+extern "C" void roton_op_rope(
+    RotonMetalCtx* ctx,
+    RotonMetalBuf* x,
+    uint32_t n_heads,
+    uint32_t head_dim,
+    uint32_t pos,
+    float theta,
+    uint32_t neox,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        RopeParams p{head_dim, pos, theta, neox};
+        run_bench_loop(ctx->queue, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_rope];
+            [enc setBuffer:x->buf offset:0 atIndex:0];
+            [enc setBytes:&p length:sizeof(p) atIndex:1];
+            [enc dispatchThreadgroups:MTLSizeMake(n_heads, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(head_dim / 2, 1, 1)];
+        }, out);
+    }
+}
 
-        if (c_f32) {
-            memcpy(c_f32, [buf_c contents], bytes_c);
-        }
-        out->ok = 1;
-        out->avg_gpu_ms = total_gpu / (double)iters;
-        out->avg_wall_ms = total_wall / (double)iters;
+extern "C" void roton_op_swiglu(
+    RotonMetalCtx* ctx,
+    RotonMetalBuf* gate,
+    RotonMetalBuf* up,
+    RotonMetalBuf* y,
+    uint32_t n,
+    float clamp_limit,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        SwiGluParams p{n, clamp_limit};
+        uint32_t tg = (n + 255) / 256;
+        run_bench_loop(ctx->queue, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_swiglu];
+            [enc setBuffer:gate->buf offset:0 atIndex:0];
+            [enc setBuffer:up->buf offset:0 atIndex:1];
+            [enc setBuffer:y->buf offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(tg, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }, out);
+    }
+}
+
+extern "C" void roton_op_add_residual(
+    RotonMetalCtx* ctx,
+    RotonMetalBuf* dst,
+    RotonMetalBuf* src,
+    uint32_t n,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        uint32_t tg = (n + 255) / 256;
+        run_bench_loop(ctx->queue, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_add_residual];
+            [enc setBuffer:dst->buf offset:0 atIndex:0];
+            [enc setBuffer:src->buf offset:0 atIndex:1];
+            [enc setBytes:&n length:sizeof(n) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake(tg, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }, out);
+    }
+}
+
+extern "C" void roton_op_quant_gemv(
+    RotonMetalCtx* ctx,
+    int32_t quant_kind, // 0 = Q8_0, 1 = Q4_0
+    RotonMetalBuf* w,
+    size_t w_byte_offset,
+    RotonMetalBuf* x,
+    RotonMetalBuf* y,
+    uint32_t out_dim,
+    uint32_t in_dim,
+    uint32_t warmup,
+    uint32_t iters,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        id<MTLComputePipelineState> pso = (quant_kind == 0) ? ctx->pso_q8_0_gemv : ctx->pso_q4_0_gemv;
+        GemvParams p{out_dim, in_dim};
+        uint32_t tg = (out_dim + 3) / 4;
+        run_bench_loop(ctx->queue, warmup, iters, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:pso];
+            [enc setBuffer:w->buf offset:w_byte_offset atIndex:0];
+            [enc setBuffer:x->buf offset:0 atIndex:1];
+            [enc setBuffer:y->buf offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(tg, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        }, out);
+    }
+}
+
+extern "C" void roton_op_gqa_decode(
+    RotonMetalCtx* ctx,
+    RotonMetalBuf* q,
+    RotonMetalBuf* k_cache,
+    RotonMetalBuf* v_cache,
+    RotonMetalBuf* y,
+    uint32_t n_heads,
+    uint32_t n_kv_heads,
+    uint32_t head_dim,
+    uint32_t seq_len,
+    float scale,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        AttnDecodeParams p{n_heads, n_kv_heads, head_dim, seq_len, scale};
+        run_bench_loop(ctx->queue, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_gqa_decode];
+            [enc setBuffer:q->buf offset:0 atIndex:0];
+            [enc setBuffer:k_cache->buf offset:0 atIndex:1];
+            [enc setBuffer:v_cache->buf offset:0 atIndex:2];
+            [enc setBuffer:y->buf offset:0 atIndex:3];
+            [enc setBytes:&p length:sizeof(p) atIndex:4];
+            [enc dispatchThreadgroups:MTLSizeMake(n_heads, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        }, out);
     }
 }

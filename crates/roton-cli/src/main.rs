@@ -3,8 +3,10 @@ use std::process::ExitCode;
 
 use roton_core::gguf::GgufFile;
 use roton_core::model::{CATALOG, FitStatus, evaluate_fit};
-use roton_core::quant::f32_to_f16;
-use roton_metal::{BackendPath, GemmConfig, probe_device, run_gemm_f16};
+use roton_core::quant::{f32_to_f16, quantize_q4_0, quantize_q8_0};
+use roton_metal::{
+    BackendPath, GemmConfig, MetalContext, QuantGemvConfig, QuantGemvKind, probe_device,
+};
 
 fn print_usage() {
     eprintln!(
@@ -12,7 +14,7 @@ fn print_usage() {
          USAGE:\n\
            roton info                  Show Apple Silicon GPU & Metal 4 / MPP capabilities\n\
            roton plan                  Evaluate target MoE models against this Mac's memory\n\
-           roton bench [M N K]         Benchmark Metal 3 simdgroup vs Metal 4 MPP matmul2d\n\
+           roton bench [M N K]         Benchmark Prefill (Metal 3 vs Metal 4 MPP) & Decode GEMV\n\
            roton inspect <model.gguf>  Inspect GGUF v2/v3 metadata and tensor layout",
         env!("CARGO_PKG_VERSION")
     );
@@ -89,16 +91,17 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         (2048, 2048, 2048)
     };
 
-    let info = match probe_device() {
-        Ok(i) => i,
+    let ctx = match MetalContext::new() {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
+    let info = ctx.device_info();
 
     println!(
-        "Benchmarking FP16->FP32 GEMM ({m}x{k} * {k}x{n}) on {} (Apple{})...",
+        "[Prefill GEMM] ({m}x{k} * {k}x{n}) on {} (Apple{})",
         info.name, info.gpu_family
     );
 
@@ -117,8 +120,13 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         .map(|i| f32_to_f16(((i % 29) as f32 - 14.0) * 0.02))
         .collect();
 
-    let mut c3 = vec![0.0f32; (m as usize) * (n as usize)];
-    let r3 = match run_gemm_f16(BackendPath::Metal3Simdgroup, cfg, &a, &b, &mut c3) {
+    let mut ba = ctx.alloc_buffer(a.len() * 2).unwrap();
+    let mut bb = ctx.alloc_buffer(b.len() * 2).unwrap();
+    let mut bc3 = ctx.alloc_buffer((m as usize) * (n as usize) * 4).unwrap();
+    ba.copy_from_u16(&a);
+    bb.copy_from_u16(&b);
+
+    let r3 = match ctx.gemm(BackendPath::Metal3Simdgroup, cfg, &ba, &bb, &mut bc3) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("Metal 3 failed: {e}");
@@ -126,38 +134,109 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         }
     };
     println!(
-        "  {:<28}  gpu={:6.2} ms  wall={:6.2} ms  {:6.2} TFLOPS",
+        "  {:<30}  gpu={:6.2} ms  {:6.2} TFLOPS",
         r3.backend.to_string(),
         r3.avg_gpu_ms,
-        r3.avg_wall_ms,
         r3.gpu_tflops
     );
 
     if info.supports_metal4 {
-        let mut c4 = vec![0.0f32; (m as usize) * (n as usize)];
-        match run_gemm_f16(BackendPath::Metal4Mpp, cfg, &a, &b, &mut c4) {
-            Ok(r4) => {
-                let max_diff = c3
-                    .iter()
-                    .zip(c4.iter())
-                    .map(|(x, y)| (x - y).abs())
-                    .fold(0.0f32, f32::max);
-                let speedup = r3.avg_gpu_ms / r4.avg_gpu_ms.max(1e-9);
-                println!(
-                    "  {:<28}  gpu={:6.2} ms  wall={:6.2} ms  {:6.2} TFLOPS  ({:.2}x vs Metal 3, max_diff={:.2e})",
-                    r4.backend.to_string(),
-                    r4.avg_gpu_ms,
-                    r4.avg_wall_ms,
-                    r4.gpu_tflops,
-                    speedup,
-                    max_diff
-                );
-            }
-            Err(e) => {
-                eprintln!("  Metal 4 / MPP unavailable: {e}");
-            }
+        let mut bc4 = ctx.alloc_buffer((m as usize) * (n as usize) * 4).unwrap();
+        if let Ok(r4) = ctx.gemm(BackendPath::Metal4Mpp, cfg, &ba, &bb, &mut bc4) {
+            let max_diff = bc3
+                .as_f32_slice()
+                .iter()
+                .zip(bc4.as_f32_slice().iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max);
+            let speedup = r3.avg_gpu_ms / r4.avg_gpu_ms.max(1e-9);
+            println!(
+                "  {:<30}  gpu={:6.2} ms  {:6.2} TFLOPS  ({:.2}x vs M3, diff={:.2e})",
+                r4.backend.to_string(),
+                r4.avg_gpu_ms,
+                r4.gpu_tflops,
+                speedup,
+                max_diff
+            );
+        }
+
+        let b_i8: Vec<u8> = (0..(k as usize) * (n as usize))
+            .map(|i| (((i % 25) as i8) - 12) as u8)
+            .collect();
+        let mut bb_i8 = ctx.alloc_buffer(b_i8.len()).unwrap();
+        bb_i8.copy_from_bytes(&b_i8);
+        if let Ok(r8) = ctx.gemm(BackendPath::Metal4MppW8A16, cfg, &ba, &bb_i8, &mut bc4) {
+            let speedup = r3.avg_gpu_ms / r8.avg_gpu_ms.max(1e-9);
+            println!(
+                "  {:<30}  gpu={:6.2} ms  {:6.2} TFLOPS  ({:.2}x vs M3)",
+                r8.backend.to_string(),
+                r8.avg_gpu_ms,
+                r8.gpu_tflops,
+                speedup
+            );
         }
     }
+
+    // Decode bandwidth benchmark (4096 x 14336 typical MLP projection)
+    let (out_dim, in_dim) = (14336usize, 4096usize);
+    println!("\n[Decode GEMV Bandwidth] ({out_dim}x{in_dim}, single-token decode)");
+    let w_f32: Vec<f32> = (0..out_dim * in_dim)
+        .map(|i| ((i % 31) as f32 - 15.0) * 0.03)
+        .collect();
+    let x_f32: Vec<f32> = (0..in_dim)
+        .map(|i| ((i % 19) as f32 - 9.0) * 0.05)
+        .collect();
+    let w_q8 = quantize_q8_0(&w_f32);
+    let w_q4 = quantize_q4_0(&w_f32);
+
+    let mut bx = ctx.alloc_buffer(in_dim * 4).unwrap();
+    let mut by = ctx.alloc_buffer(out_dim * 4).unwrap();
+    bx.copy_from_f32(&x_f32);
+
+    let mut bw8 = ctx.alloc_buffer(w_q8.len()).unwrap();
+    bw8.copy_from_bytes(&w_q8);
+    let g8 = ctx
+        .quant_gemv(
+            QuantGemvKind::Q8_0,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 5,
+                bench_iters: 20,
+            },
+            &bw8,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+    println!(
+        "  {:<30}  gpu={:6.3} ms  {:6.1} GB/s",
+        "Q8_0 GEMV (unified memory)", g8.avg_gpu_ms, g8.effective_gb_s
+    );
+
+    let mut bw4 = ctx.alloc_buffer(w_q4.len()).unwrap();
+    bw4.copy_from_bytes(&w_q4);
+    let g4 = ctx
+        .quant_gemv(
+            QuantGemvKind::Q4_0,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 5,
+                bench_iters: 20,
+            },
+            &bw4,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+    println!(
+        "  {:<30}  gpu={:6.3} ms  {:6.1} GB/s",
+        "Q4_0 GEMV (unified memory)", g4.avg_gpu_ms, g4.effective_gb_s
+    );
+
     ExitCode::SUCCESS
 }
 
@@ -173,6 +252,19 @@ fn cmd_inspect(path: &str) -> ExitCode {
                 "  Model Name    : {}",
                 gguf.model_name().unwrap_or("<unnamed>")
             );
+            if let Some(cfg) = gguf.transformer_config() {
+                println!(
+                    "  Layers/Hidden : {} layers × d={} (heads={}/{}, ffn={})",
+                    cfg.num_layers,
+                    cfg.hidden_size,
+                    cfg.num_heads,
+                    cfg.num_kv_heads,
+                    cfg.intermediate_size
+                );
+                if let (Some(ec), Some(eu)) = (cfg.expert_count, cfg.experts_used) {
+                    println!("  MoE Routing   : top-{eu} of {ec} experts");
+                }
+            }
             println!("  Metadata KVs  : {}", gguf.metadata.len());
             println!("  Tensors       : {}", gguf.tensors.len());
             println!(

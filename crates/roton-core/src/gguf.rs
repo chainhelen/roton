@@ -296,6 +296,104 @@ fn read_value<R: Read>(r: &mut R, vtype: u32) -> Result<MetadataValue, GgufError
     }
 }
 
+use crate::mmap::MmapFile;
+
+/// Parsed standard Transformer hyperparameters extracted from GGUF metadata.
+#[derive(Debug, Clone)]
+pub struct TransformerConfig {
+    pub architecture: String,
+    pub hidden_size: usize,
+    pub num_layers: usize,
+    pub num_heads: usize,
+    pub num_kv_heads: usize,
+    pub intermediate_size: usize,
+    pub rms_norm_eps: f32,
+    pub rope_theta: f32,
+    pub expert_count: Option<usize>,
+    pub experts_used: Option<usize>,
+}
+
+impl MetadataValue {
+    pub fn as_f32(&self) -> Option<f32> {
+        match *self {
+            Self::F32(v) => Some(v),
+            Self::F64(v) => Some(v as f32),
+            _ => None,
+        }
+    }
+}
+
+impl GgufFile {
+    pub fn transformer_config(&self) -> Option<TransformerConfig> {
+        let arch = self.architecture()?.to_string();
+        let get_u = |suffix: &str| {
+            self.metadata
+                .get(&format!("{arch}.{suffix}"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+        };
+        let get_f = |suffix: &str| {
+            self.metadata
+                .get(&format!("{arch}.{suffix}"))
+                .and_then(|v| v.as_f32())
+        };
+        let hidden_size = get_u("embedding_length")?;
+        let num_layers = get_u("block_count")?;
+        let num_heads = get_u("attention.head_count")?;
+        let num_kv_heads = get_u("attention.head_count_kv").unwrap_or(num_heads);
+        let intermediate_size = get_u("feed_forward_length").unwrap_or(hidden_size * 4);
+        let rms_norm_eps = get_f("attention.layer_norm_rms_epsilon").unwrap_or(1e-5);
+        let rope_theta = get_f("rope.freq_base").unwrap_or(10000.0);
+        let expert_count = get_u("expert_count");
+        let experts_used = get_u("expert_used_count");
+
+        Some(TransformerConfig {
+            architecture: arch,
+            hidden_size,
+            num_layers,
+            num_heads,
+            num_kv_heads,
+            intermediate_size,
+            rms_norm_eps,
+            rope_theta,
+            expert_count,
+            experts_used,
+        })
+    }
+
+    pub fn tensor(&self, name: &str) -> Option<&TensorInfo> {
+        self.tensors.iter().find(|t| t.name == name)
+    }
+}
+
+/// Zero-copy memory-mapped GGUF checkpoint.
+pub struct MappedGguf {
+    pub file: GgufFile,
+    pub mmap: MmapFile,
+}
+
+impl MappedGguf {
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, GgufError> {
+        let mmap = MmapFile::open(path)?;
+        let file = GgufFile::from_bytes(mmap.as_slice())?;
+        Ok(Self { file, mmap })
+    }
+
+    /// Returns a zero-copy byte slice for a named tensor directly inside the mmap region.
+    pub fn tensor_bytes(&self, name: &str) -> Option<&[u8]> {
+        let t = self.file.tensor(name)?;
+        let start = self.file.data_offset.checked_add(t.offset)? as usize;
+        let len = t.byte_len()? as usize;
+        self.mmap.as_slice().get(start..start + len)
+    }
+
+    /// Returns the byte offset of a named tensor relative to the start of the mmap buffer.
+    pub fn tensor_file_offset(&self, name: &str) -> Option<usize> {
+        let t = self.file.tensor(name)?;
+        Some(self.file.data_offset.checked_add(t.offset)? as usize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
