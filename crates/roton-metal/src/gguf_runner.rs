@@ -1,3 +1,6 @@
+mod prefill;
+pub use prefill::PrefillOptions;
+
 use std::path::Path;
 use std::time::Instant;
 
@@ -32,6 +35,9 @@ pub struct GenerateStats {
     pub prompt_tokens: usize,
     pub generated_tokens: usize,
     pub prefill_ms: f64,
+    pub prefill_backend: Option<crate::BackendPath>,
+    /// Temporary FP16 staging and batched activations, excluding the KV cache.
+    pub prefill_scratch_bytes: usize,
     /// Forward steps after prefill, including a step that predicts a stop token.
     pub decode_steps: usize,
     /// Model execution time only; excludes streaming callbacks.
@@ -497,11 +503,32 @@ impl GgufRunner {
         ctx: &MetalContext,
         prompt: &str,
         max_tokens: usize,
+        on_piece: F,
+    ) -> Result<(Vec<u32>, GenerateStats), String>
+    where
+        F: FnMut(&str),
+    {
+        self.generate_greedy_with_prefill(
+            ctx,
+            prompt,
+            max_tokens,
+            PrefillOptions::default(),
+            on_piece,
+        )
+    }
+
+    pub fn generate_greedy_with_prefill<F>(
+        &self,
+        ctx: &MetalContext,
+        prompt: &str,
+        max_tokens: usize,
+        options: PrefillOptions,
         mut on_piece: F,
     ) -> Result<(Vec<u32>, GenerateStats), String>
     where
         F: FnMut(&str),
     {
+        options.validate()?;
         let mut prompt_ids = self.tokenizer.encode(prompt, true);
         if prompt_ids.is_empty() {
             prompt_ids.push(self.tokenizer.bos_id.unwrap_or(0));
@@ -518,13 +545,24 @@ impl GgufRunner {
 
         let mut state = DecodeState::new(ctx, self.cfg)?;
 
-        // Prefill prompt tokens sequentially into KV cache
         let t_prefill = Instant::now();
-        let mut next_tok = 0u32;
-        for (pos, &tok) in prompt_ids.iter().enumerate() {
-            next_tok =
-                self.forward_token_inner(ctx, &mut state, tok, pos, pos + 1 == prompt_ids.len())?;
-        }
+        let (mut next_tok, prefill_backend, prefill_scratch_bytes) = if options.batch_size > 1 {
+            let (next, backend, bytes) =
+                self.prefill_batched(ctx, &mut state, &prompt_ids, options)?;
+            (next, Some(backend), bytes)
+        } else {
+            let mut next = 0;
+            for (pos, &tok) in prompt_ids.iter().enumerate() {
+                next = self.forward_token_inner(
+                    ctx,
+                    &mut state,
+                    tok,
+                    pos,
+                    pos + 1 == prompt_ids.len(),
+                )?;
+            }
+            (next, None, 0)
+        };
         let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
 
         let mut decode_ms = 0.0;
@@ -563,6 +601,8 @@ impl GgufRunner {
                 prompt_tokens: prompt_ids.len(),
                 generated_tokens,
                 prefill_ms,
+                prefill_backend,
+                prefill_scratch_bytes,
                 decode_steps,
                 decode_ms,
             },
@@ -932,6 +972,91 @@ mod tests {
         assert_eq!(one_stats.decode_steps, 0);
         assert_eq!(one_stats.decode_tok_s(), 0.0);
 
+        // Full-model checks: causal multi-token prefill, nonzero chunk starts,
+        // short tails and subsequent decode, on both available GEMM backends.
+        let ids = [3, 1, 2, 3, 2, 1, 3];
+        let mut runner = runner;
+        for neox in [false, true] {
+            runner.cfg.rope_neox = neox;
+            let mut reference = DecodeState::new(&ctx, runner.cfg).unwrap();
+            let mut expected = 0;
+            for (pos, &tok) in ids.iter().enumerate() {
+                expected = runner
+                    .forward_token(&ctx, &mut reference, tok, pos)
+                    .unwrap();
+            }
+            let mut backends = vec![crate::BackendPath::Metal3Simdgroup];
+            if unsafe { crate::ffi::roton_has_mpp(ctx.raw) != 0 } {
+                backends.push(crate::BackendPath::Metal4Mpp);
+            }
+            for backend in backends {
+                for batch_size in [2, 3, 7, 64] {
+                    let mut state = DecodeState::new(&ctx, runner.cfg).unwrap();
+                    let (got, _, _) = runner
+                        .prefill_batched(
+                            &ctx,
+                            &mut state,
+                            &ids,
+                            PrefillOptions {
+                                batch_size,
+                                backend: Some(backend),
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(got, expected, "{backend} batch {batch_size}");
+                    let close = |a: &[f32], b: &[f32]| {
+                        let max_err = a
+                            .iter()
+                            .zip(b)
+                            .map(|(x, y)| (x - y).abs())
+                            .fold(0.0f32, f32::max);
+                        let relative_l2 =
+                            (a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>()
+                                / b.iter().map(|v| v * v).sum::<f32>().max(1e-12))
+                            .sqrt();
+                        // FP16 staging changes rounding; bound the whole-vector error.
+                        assert!(
+                            relative_l2 < 0.003 && max_err < 0.02,
+                            "{backend} batch={batch_size} neox={neox}: max={max_err} relative_l2={relative_l2}"
+                        );
+                    };
+                    close(state.logits.as_f32_slice(), reference.logits.as_f32_slice());
+                    let used = ids.len() * runner.cfg.kv_dim();
+                    close(
+                        &state.k_caches[0].as_f32_slice()[..used],
+                        &reference.k_caches[0].as_f32_slice()[..used],
+                    );
+                    close(
+                        &state.v_caches[0].as_f32_slice()[..used],
+                        &reference.v_caches[0].as_f32_slice()[..used],
+                    );
+                    // Chunk size must not let a later token influence the first one.
+                    let mut first = DecodeState::new(&ctx, runner.cfg).unwrap();
+                    runner.forward_token(&ctx, &mut first, ids[0], 0).unwrap();
+                    close(
+                        &state.k_caches[0].as_f32_slice()[..kv_dim],
+                        &first.k_caches[0].as_f32_slice()[..kv_dim],
+                    );
+                    let mut sequential = DecodeState::new(&ctx, runner.cfg).unwrap();
+                    for (pos, &tok) in ids.iter().enumerate() {
+                        runner
+                            .forward_token(&ctx, &mut sequential, tok, pos)
+                            .unwrap();
+                    }
+                    let a = runner
+                        .forward_token(&ctx, &mut state, got, ids.len())
+                        .unwrap();
+                    let b = runner
+                        .forward_token(&ctx, &mut sequential, expected, ids.len())
+                        .unwrap();
+                    assert_eq!(a, b);
+                    close(
+                        state.logits.as_f32_slice(),
+                        sequential.logits.as_f32_slice(),
+                    );
+                }
+            }
+        }
         drop(runner);
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_len(file.metadata().unwrap().len() - 1).unwrap();

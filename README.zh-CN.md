@@ -16,28 +16,29 @@
 
 `roton` 是面向 Apple Silicon Mac 的实验性本地 LLM 推理引擎，基于 **Rust 与 Metal**，将 GGUF 权重内存映射至 Metal 缓冲区。提供预编译 macOS arm64 二进制，无需 Cargo、Rust、Python、Xcode 或系统库外的运行依赖。
 
-当前支持 `llama` 架构稠密模型、贪心解码和逐 token prefill，已验证 SmolLM2-135M-Instruct 的 Q8_0、Q4_K_M、Q5_K_M 和 Q5_K_S。下一重点是将**批处理 Metal 4 / MPP Prefill 接入真实模型推理**；下方 MPP 成绩目前仅来自独立算子基准。
+v0.3.0 将 **Metal 3 / Metal 4 MPP 分块 Prefill** 接入了真实的稠密 llama GGUF 推理。加上 `--prefill-batch 64` 即可启用，默认仍按 token 顺序处理。已验证 SmolLM2-135M-Instruct 的 Q8_0、Q4_K_M、Q5_K_M 和 Q5_K_S；贪心解码继续使用原有量化 GEMV 路径。
 
 第一版聚焦单机推理；**第二版计划通过雷电连接多台 Mac，联合内存运行更大的模型**。MoE 专家统计和裁剪属于研究方向，尚未实现。
 
 > 名称取自朗道超流理论中的准粒子 *roton（旋子）*——寓意 Token 在统一内存中零阻力高速流动。
 
-> 计时说明：当前 CLI 的 decode 吞吐按 prefill 之后的实际 forward 次数统计（包含预测停止 token 的步骤），不包含流式输出耗时。第一个输出 token 在 prefill 中预测。下方 v0.2.0 历史数据使用旧计时口径，不能直接比较。
+> 计时说明：当前 CLI 的 decode 吞吐按 prefill 之后的实际 forward 次数统计（包含预测停止 token 的步骤），不包含流式输出耗时。第一个输出 token 在 prefill 中预测。
 
 ## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
 
-### 端到端真实模型推理（`roton run`，真实 GGUF 权重）
+### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（`v0.3.0`）
 
-在 Apple M5 Pro（48 GiB 统一内存）上通过零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy` 与单 Command Buffer 逐 Token 执行实测：
+同一份 SmolLM2-135M-Instruct **Q5_K_S**，Apple M5 Pro、48 GiB、macOS 26。每种配置先预热一次，再取 5 次测量的中位数，分块大小为 64。计时包含权重展开和最终 logits 计算，不含进程启动与模型加载。
 
-```bash
-./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
-  "The capital of France is" --max-tokens 64 --max-ctx 256
-```
+| Prompt token 数 | 顺序 GEMV | Metal 3 batch 64 | MPP batch 64 | 顺序耗时 / MPP 耗时 |
+|---:|---:|---:|---:|---:|
+| 5 | 25.22 ms | 30.17 ms | 20.74 ms | 1.22× |
+| 117 | 501.49 ms | 53.43 ms | 32.77 ms | 15.30× |
+| 453 | 4433.88 ms | 204.37 ms | 132.25 ms | 33.53× |
 
-| 模型 | 量化格式 | Prompt | 输出开头 | Prefill | Decode |
-|---|---|---:|---|---:|---:|
-| **SmolLM2-135M-Instruct**（`bartowski/SmolLM2-135M-Instruct-GGUF`） | `Q8_0`（138 MB） | 5 tok | `" Paris."`（共 64 tok） | **134.0 tok/s** | **353.3 tok/s** |
+这三组输入下，各路径生成的 16-token 续写一致；FP16 在其他输入上可能改变结果。最短输入中，Metal 3 分块比顺序执行更慢。这里只比较 **roton 自身的三条路径**，尚未与 llama.cpp 或 MLX 跑同条件对照。
+
+[原始数据、内存说明与复现命令](docs/BENCHMARKS.md)。
 
 ### 算子微基准（`roton bench`，运行时编译 MSL + CPU 参考校验）
 
@@ -58,8 +59,8 @@ Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xco
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # 仅在校验通过后继续
 tar -xzf roton-macos-arm64.tar.gz
@@ -92,7 +93,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## 当前支持范围与限制（`v0.2.3`）
+## 当前支持范围与限制（`v0.3.0`）
 
 - **已验证可端到端运行（`roton run`）**：
   - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
@@ -100,12 +101,23 @@ cargo build --release --locked
   - 支持零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy`、内置 GGUF BPE / SentencePiece 分词器及单 Command Buffer 逐 Token GPU 执行。
 - **当前限制**：
   - **仅支持 Greedy（贪心）解码**（温度采样与 top-p 采样尚未接入 `roton run`）。
-  - **Prompt Prefill 为逐 Token 串行执行**（批处理 Metal 4 / MPP Prefill 在后续里程碑实现）。
+  - **默认按 token 顺序 Prefill**；可选分块 FP16 路径会改变数值舍入，部分输入的生成结果可能不同。
   - **Qwen、MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器与 OpenAI/Anthropic HTTP 服务仍在路线图阶段，尚未在 `roton run` 中开放。
+
+## 分块 Prompt Prefill
+
+```sh
+roton run SmolLM2-135M-Instruct-Q8_0.gguf "Your prompt here" \
+  --max-tokens 32 --max-ctx 1024 --prefill-batch 64 --prefill-backend auto
+```
+
+`--prefill-batch 1` 使用原来的顺序路径，2–512 指定每块 token 数。`--prefill-backend auto|metal3|mpp` 选择 FP16 矩阵乘后端。CLI 会显示实际路径、Prefill 耗时和临时缓冲区分配量。
+
+每次投影只展开当前一张矩阵，复用同一个 FP16 转置缓冲区；激活转为 FP16，矩阵乘结果以 FP32 输出。原始权重保持 mmap 映射，Decode 与最终 LM head 沿用量化 GEMV。临时缓冲区上限为 512 MiB，超出即报错。分块间通过绝对位置 RoPE、因果 GQA 和 KV 缓存衔接，完成 Prefill 后继续逐 token 解码。
 
 ## 混合量化 GGUF
 
-v0.2.3 增加 Q5_0、Q5_1、Q5_K CPU 解码和 Metal GEMV。文件名不代表所有张量都采用同一种格式：SmolLM2 的 Q4_K_M 包含 Q5_0，Q5_K_M 和 Q5_K_S 在非 256 对齐维度上包含 Q5_1。旧版 v0.2.1 会拒绝这些文件，现在已通过真实推理验证。
+v0.2.3 已加入 Q5_0、Q5_1、Q5_K CPU 解码和 Metal GEMV。文件名不代表所有张量都采用同一种格式：SmolLM2 的 Q4_K_M 包含 Q5_0，Q5_K_M 和 Q5_K_S 在非 256 对齐维度上包含 Q5_1。旧版 v0.2.1 会拒绝这些文件，现在已通过真实推理验证。
 
 ```sh
 curl -fL -o SmolLM2-135M-Instruct-Q4_K_M.gguf \
@@ -118,7 +130,7 @@ roton run SmolLM2-135M-Instruct-Q4_K_M.gguf \
 
 ## 硬件自动分流
 
-以下为 GEMM 基准路径。模型运行器当前使用量化 GEMV 和逐 token prefill，尚未实现按模型自动调优。
+分块 Prefill 在 MPP FP16 管线编译成功时使用 MPP，否则回退 Metal 3。可用 `--prefill-backend metal3` 或 `mpp` 显式指定；不支持 MPP 时会报错。Decode 使用量化 GEMV，尚未实现按模型自动调优。
 
 ```text
 roton 启动探测 (MTLDevice + NSProcessInfo)

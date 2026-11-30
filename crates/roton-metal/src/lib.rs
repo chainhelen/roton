@@ -253,6 +253,37 @@ mod ffi {
         pub fn roton_buf_contents(b: *mut RotonMetalBuf) -> *mut c_void;
         pub fn roton_buf_destroy(b: *mut RotonMetalBuf);
 
+        pub fn roton_has_mpp(ctx: *mut RotonMetalCtx) -> i32;
+        pub fn roton_op_prefill_pack(
+            ctx: *mut RotonMetalCtx,
+            kind: u32,
+            w: *mut RotonMetalBuf,
+            w_offset: usize,
+            x: *mut RotonMetalBuf,
+            a: *mut RotonMetalBuf,
+            b: *mut RotonMetalBuf,
+            m: u32,
+            n: u32,
+            k: u32,
+            out: *mut RotonTimingResult,
+        );
+        pub fn roton_op_prefill_attention(
+            ctx: *mut RotonMetalCtx,
+            q: *mut RotonMetalBuf,
+            k: *mut RotonMetalBuf,
+            v: *mut RotonMetalBuf,
+            kc: *mut RotonMetalBuf,
+            vc: *mut RotonMetalBuf,
+            y: *mut RotonMetalBuf,
+            rows: u32,
+            pos: u32,
+            heads: u32,
+            kv_heads: u32,
+            hd: u32,
+            theta: f32,
+            neox: u32,
+            out: *mut RotonTimingResult,
+        );
         pub fn roton_op_gemm(
             ctx: *mut RotonMetalCtx,
             mode: i32,

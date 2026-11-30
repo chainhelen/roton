@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use roton_core::gguf::GgufFile;
 use roton_core::model::{CATALOG, FitStatus, evaluate_fit};
 use roton_core::quant::{f32_to_f16, quantize_q4_0, quantize_q8_0};
-use roton_metal::gguf_runner::GgufRunner;
+use roton_metal::gguf_runner::{GgufRunner, PrefillOptions};
 use roton_metal::{
     BackendPath, GemmConfig, MetalContext, QuantGemvConfig, QuantGemvKind, probe_device,
 };
@@ -18,7 +18,7 @@ fn print_usage() {
            roton plan                  Evaluate target MoE models against this Mac's memory\n\
            roton bench [M N K]         Benchmark Prefill (Metal 3 vs Metal 4 MPP) & Decode GEMV\n\
            roton inspect <model.gguf>  Inspect GGUF v2/v3 metadata and tensor layout\n\
-           roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N]\n\
+           roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N] [--prefill-batch 1..512] [--prefill-backend auto|metal3|mpp]\n\
                                        Run greedy Metal inference (SmolLM2-135M-Instruct / llama GGUF)",
         env!("CARGO_PKG_VERSION")
     );
@@ -296,13 +296,16 @@ fn cmd_inspect(path: &str) -> ExitCode {
 
 fn cmd_run(args: &[String]) -> ExitCode {
     if args.len() < 2 {
-        eprintln!("usage: roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N]");
+        eprintln!(
+            "usage: roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N] [--prefill-batch 1..512] [--prefill-backend auto|metal3|mpp]"
+        );
         return ExitCode::from(2);
     }
     let model_path = &args[0];
     let mut prompt_parts: Vec<&str> = Vec::new();
     let mut max_tokens: usize = 32;
     let mut max_ctx: usize = 512;
+    let mut prefill = PrefillOptions::default();
 
     let mut i = 1;
     while i < args.len() {
@@ -327,6 +330,32 @@ fn cmd_run(args: &[String]) -> ExitCode {
                     }
                 }
             }
+            "--prefill-batch" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n @ 1..=512) => prefill.batch_size = n,
+                    _ => {
+                        eprintln!("error: --prefill-batch expects an integer in 1..=512");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--prefill-backend" => {
+                i += 1;
+                prefill.backend = match args.get(i).map(String::as_str) {
+                    Some("auto") => None,
+                    Some("metal3") => Some(BackendPath::Metal3Simdgroup),
+                    Some("mpp") => Some(BackendPath::Metal4Mpp),
+                    _ => {
+                        eprintln!("error: --prefill-backend expects auto, metal3, or mpp");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            other if other.starts_with("--") => {
+                eprintln!("error: unknown option {other}");
+                return ExitCode::from(2);
+            }
             other => prompt_parts.push(other),
         }
         i += 1;
@@ -349,7 +378,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
     };
 
     let mut stdout = io::stdout();
-    let res = runner.generate_greedy(&ctx, &prompt, max_tokens, |piece| {
+    let res = runner.generate_greedy_with_prefill(&ctx, &prompt, max_tokens, prefill, |piece| {
         let _ = write!(stdout, "{piece}");
         let _ = stdout.flush();
     });
@@ -365,6 +394,19 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 stats.decode_steps,
                 stats.decode_tok_s()
             );
+            if let Some(backend) = stats.prefill_backend {
+                eprintln!(
+                    "[roton] prefill backend: {backend} | batch: {} | scratch: {:.2} MiB | prefill: {:.2} ms",
+                    prefill.batch_size,
+                    stats.prefill_scratch_bytes as f64 / 1048576.0,
+                    stats.prefill_ms
+                );
+            } else {
+                eprintln!(
+                    "[roton] prefill backend: sequential GEMV | prefill: {:.2} ms",
+                    stats.prefill_ms
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

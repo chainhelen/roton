@@ -61,24 +61,25 @@ struct RopeParams {
     uint head_dim;
     uint pos;
     float theta;
+    uint n_heads;
     uint neox; // 0 = interleaved (2i, 2i+1), 1 = NeoX half-split (i, i + head_dim/2)
 };
 
 kernel void rope_f32(
     device float* x [[buffer(0)]],
     constant RopeParams& p [[buffer(1)]],
-    uint head [[threadgroup_position_in_grid]],
+    uint2 group [[threadgroup_position_in_grid]],
     uint pair_idx [[thread_index_in_threadgroup]]
 ) {
     uint half_dim = p.head_dim / 2;
     if (pair_idx >= half_dim) return;
 
     float freq = pow(p.theta, -2.0f * float(pair_idx) / float(p.head_dim));
-    float angle = float(p.pos) * freq;
+    float angle = float(p.pos + group.y) * freq;
     float c = cos(angle);
     float s = sin(angle);
 
-    device float* h = x + head * p.head_dim;
+    device float* h = x + (group.y * p.n_heads + group.x) * p.head_dim;
     uint i0 = p.neox ? pair_idx : (pair_idx * 2);
     uint i1 = p.neox ? (pair_idx + half_dim) : (pair_idx * 2 + 1);
 
@@ -250,23 +251,24 @@ kernel void gqa_attention_decode_f32(
     device const float* v_cache [[buffer(2)]],
     device float* out [[buffer(3)]],
     constant AttnDecodeParams& p [[buffer(4)]],
-    uint head [[threadgroup_position_in_grid]],
+    uint2 query [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
+    uint head = query.x;
     if (head >= p.n_heads) return;
     uint group = p.n_heads / p.n_kv_heads;
     uint kv_head = head / group;
     uint kv_stride = p.n_kv_heads * p.head_dim;
 
-    device const float* qh = q + head * p.head_dim;
-    device float* oh = out + head * p.head_dim;
+    device const float* qh = q + (query.y * p.n_heads + head) * p.head_dim;
+    device float* oh = out + (query.y * p.n_heads + head) * p.head_dim;
 
     // Supports head_dim up to 256 (8 floats per lane across 32 lanes)
     float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     float m_running = -INFINITY;
     float l_running = 0.0f;
 
-    for (uint t = 0; t < p.seq_len; ++t) {
+    for (uint t = 0; t < p.seq_len + query.y; ++t) {
         device const float* kh = k_cache + t * kv_stride + kv_head * p.head_dim;
         device const float* vh = v_cache + t * kv_stride + kv_head * p.head_dim;
 
@@ -357,6 +359,7 @@ kernel void rmsnorm_heads_f32(
 struct KvWriteParams {
     uint kv_dim;
     uint pos;
+    uint rows;
 };
 
 kernel void kv_cache_write_f32(
@@ -367,7 +370,7 @@ kernel void kv_cache_write_f32(
     constant KvWriteParams& p [[buffer(4)]],
     uint gid [[thread_position_in_grid]]
 ) {
-    if (gid < p.kv_dim) {
+    if (gid < p.kv_dim * p.rows) {
         ulong dst = (ulong)p.pos * (ulong)p.kv_dim + gid;
         k_cache[dst] = k_in[gid];
         v_cache[dst] = v_in[gid];
@@ -635,4 +638,64 @@ kernel void f32_gemv_f32(
     }
     float total = simd_sum(acc);
     if (lane == 0) y[row] = total;
+}
+
+// Prefill staging: only the current projection is expanded, never the whole model.
+// W is GGUF row-major [N,K]; GEMM needs half [K,N]. Float arithmetic before
+// the final half cast matches the CPU dequantizers (subject to FP16 rounding).
+struct PrefillPackParams { uint kind; uint N; uint K; };
+inline float prefill_weight(device const uchar* w, uint kind, uint i) {
+    if (kind == 4) return float(reinterpret_cast<device const half*>(w)[i]);
+    if (kind == 5) return reinterpret_cast<device const float*>(w)[i];
+    if (kind == 0 || kind == 1 || kind == 6 || kind == 8) {
+        uint bytes = kind == 0 ? 34 : (kind == 1 ? 18 : (kind == 6 ? 22 : 24));
+        device const uchar* b = w + (i / 32) * bytes;
+        uint j = i % 32;
+        float d = float(*reinterpret_cast<device const half*>(b));
+        if (kind == 0) return d * float(reinterpret_cast<device const char*>(b + 2)[j]);
+        uint qoff = kind == 1 ? 2 : (kind == 6 ? 6 : 8);
+        int q = (b[qoff + j % 16] >> (4 * (j / 16))) & 15;
+        if (kind == 1) return d * float(q - 8);
+        uint hoff = kind == 6 ? 2 : 4;
+        q += ((b[hoff + j / 8] >> (j % 8)) & 1) * 16;
+        return kind == 6 ? d * float(q - 16)
+                         : d * float(q) + float(*reinterpret_cast<device const half*>(b + 2));
+    }
+    uint bytes = kind == 2 ? 144 : (kind == 7 ? 176 : 210);
+    device const uchar* b = w + (i / 256) * bytes;
+    uint j = i % 256;
+    if (kind == 2 || kind == 7) {
+        float d = float(*reinterpret_cast<device const half*>(b));
+        float dm = float(*reinterpret_cast<device const half*>(b + 2));
+        uint group = j / 32, lane = j % 32;
+        uchar sc, mn;
+        get_scale_min_k4_metal(group, b + 4, sc, mn);
+        uint qoff = kind == 2 ? 16 : 48;
+        uint q = (b[qoff + (group / 2) * 32 + lane] >> (4 * (group % 2))) & 15;
+        if (kind == 7) q += ((b[16 + lane] >> group) & 1) * 16;
+        return (d * float(sc)) * float(q) - dm * float(mn);
+    }
+    uint h = j / 128, group = (j % 128) / 32, lane = j % 32;
+    uint low = (b[h * 64 + (group % 2) * 32 + lane] >> (4 * (group / 2))) & 15;
+    uint high = (b[128 + h * 32 + lane] >> (2 * group)) & 3;
+    int q = int(low + high * 16) - 32;
+    float d = float(*reinterpret_cast<device const half*>(b + 208));
+    int sc = reinterpret_cast<device const char*>(b + 192)[h * 8 + group * 2 + lane / 16];
+    return d * float(sc) * float(q);
+}
+
+kernel void prefill_pack_weights(
+    device const uchar* w [[buffer(0)]], device half* out [[buffer(1)]],
+    constant PrefillPackParams& p [[buffer(2)]], uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= p.N * p.K) return;
+    uint k = gid / p.N, n = gid % p.N;
+    out[gid] = half(prefill_weight(w, p.kind, n * p.K + k));
+}
+
+kernel void prefill_cast_f16(
+    device const float* x [[buffer(0)]], device half* out [[buffer(1)]],
+    constant uint& n [[buffer(2)]], uint gid [[thread_position_in_grid]]
+) {
+    if (gid < n) out[gid] = half(x[gid]);
 }

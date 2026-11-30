@@ -4,7 +4,7 @@ This document defines the long-term software architecture of **roton**, designed
 
 ## Implementation status
 
-This is a design document, not a list of shipped capabilities. v0.2.3 runs dense llama-architecture GGUF models with sequential prefill and greedy decoding. It includes zero-copy mapped weights, quantized Metal GEMV (including Q5_0 / Q5_1 / Q5_K), and separate Metal 3 / Metal 4 MPP GEMM benchmarks. Batched MPP prefill is not connected to the model runner yet.
+This is a design document, not a list of shipped capabilities. v0.3.0 runs dense llama-architecture GGUF models with greedy decoding. Sequential prefill is the default; opt-in chunked prefill uses Metal 3 or MPP FP16 GEMM, GPU staging of one projection at a time, absolute-position RoPE and causal GQA. Packed weights remain memory-mapped; quantized GEMV handles decode and the final LM head. Flash-style attention, native packed INT4 MPP and multi-Mac execution below remain designs, not shipped features.
 
 The product sequence is **single-Mac inference first, Thunderbolt multi-Mac inference second**. Version 2 aims to combine Mac memory for models too large for a single machine, a similar use case to exo. Expert pruning is an additional research direction. MoE, pruning, residency sets, streaming, serving and clustering below are planned; their speed and memory targets are not validated product claims. Interactive chat and agent harnesses are outside the engine scope.
 

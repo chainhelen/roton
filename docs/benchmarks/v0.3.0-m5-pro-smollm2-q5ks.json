@@ -1,0 +1,403 @@
+{
+  "device": "roton 0.3.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)",
+  "measured_at_utc": "2026-11-30T04:19:03.736119+00:00",
+  "macos_version": "26.6.2",
+  "binary_sha256": "337d0b6d3d10f101a67c7a35494229e208f5d33cc16d2133840dd0ba2df9f7b9",
+  "model": "SmolLM2-135M-Instruct-Q5_K_S.gguf",
+  "model_sha256": "604c0c03ddcc3539d54705d0a165bd7ea8e7e9f5acb4bc8456cf136ef09d9a4e",
+  "repeats": 5,
+  "warmup_runs_per_case_backend": 1,
+  "max_tokens": 16,
+  "max_context": 1024,
+  "timing": "roton model-side prefill wall time; excludes process startup, model loading and streaming",
+  "memory": "macOS /usr/bin/time -l peak process RSS in bytes; NOT total Metal/GPU/unified-memory residency; allocated scratch reported separately",
+  "cases": [
+    {
+      "name": "short",
+      "prompt": "The capital of France is",
+      "results": [
+        {
+          "backend": "sequential",
+          "batch": 1,
+          "prompt_tokens": 5,
+          "scratch_mib": 0,
+          "median_prefill_ms": 25.22,
+          "median_peak_rss_bytes": 33243136,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 26.28,
+              "peak_rss_bytes": 33423360,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 25.2,
+              "peak_rss_bytes": 33243136,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 27.14,
+              "peak_rss_bytes": 33177600,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 25.22,
+              "peak_rss_bytes": 33341440,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 23.9,
+              "peak_rss_bytes": 33243136,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            }
+          ]
+        },
+        {
+          "backend": "metal3",
+          "batch": 64,
+          "prompt_tokens": 5,
+          "scratch_mib": 1.85,
+          "median_prefill_ms": 30.17,
+          "median_peak_rss_bytes": 33488896,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 30.73,
+              "peak_rss_bytes": 33472512,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 29.42,
+              "peak_rss_bytes": 33488896,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 29.93,
+              "peak_rss_bytes": 33472512,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 30.17,
+              "peak_rss_bytes": 33554432,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 30.47,
+              "peak_rss_bytes": 33816576,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            }
+          ]
+        },
+        {
+          "backend": "mpp",
+          "batch": 64,
+          "prompt_tokens": 5,
+          "scratch_mib": 1.85,
+          "median_prefill_ms": 20.74,
+          "median_peak_rss_bytes": 33488896,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 21.18,
+              "peak_rss_bytes": 33406976,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 20.58,
+              "peak_rss_bytes": 33488896,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 20.7,
+              "peak_rss_bytes": 33505280,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 20.74,
+              "peak_rss_bytes": 33538048,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 21.27,
+              "peak_rss_bytes": 33439744,
+              "output_sha256": "7bac32683c85bb7e8cf02b47dd0a6acea1713d8b458739738e9405f87772ed9e",
+              "generated_tokens": 16
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "medium",
+      "prompt": "The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is",
+      "results": [
+        {
+          "backend": "sequential",
+          "batch": 1,
+          "prompt_tokens": 117,
+          "scratch_mib": 0,
+          "median_prefill_ms": 501.49,
+          "median_peak_rss_bytes": 33243136,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 501.49,
+              "peak_rss_bytes": 33325056,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 512.61,
+              "peak_rss_bytes": 33275904,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 508.19,
+              "peak_rss_bytes": 33193984,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 488.46,
+              "peak_rss_bytes": 33226752,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 487.31,
+              "peak_rss_bytes": 33243136,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            }
+          ]
+        },
+        {
+          "backend": "metal3",
+          "batch": 64,
+          "prompt_tokens": 117,
+          "scratch_mib": 3.8,
+          "median_prefill_ms": 53.43,
+          "median_peak_rss_bytes": 33718272,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 53.56,
+              "peak_rss_bytes": 33751040,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 53.72,
+              "peak_rss_bytes": 33718272,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 50.89,
+              "peak_rss_bytes": 33587200,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 51.58,
+              "peak_rss_bytes": 33685504,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 53.43,
+              "peak_rss_bytes": 33751040,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            }
+          ]
+        },
+        {
+          "backend": "mpp",
+          "batch": 64,
+          "prompt_tokens": 117,
+          "scratch_mib": 3.8,
+          "median_prefill_ms": 32.77,
+          "median_peak_rss_bytes": 33619968,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 32.11,
+              "peak_rss_bytes": 33701888,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 32.35,
+              "peak_rss_bytes": 33619968,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 33.55,
+              "peak_rss_bytes": 33570816,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 32.77,
+              "peak_rss_bytes": 33570816,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 34.91,
+              "peak_rss_bytes": 33751040,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "long",
+      "prompt": "The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is",
+      "results": [
+        {
+          "backend": "sequential",
+          "batch": 1,
+          "prompt_tokens": 453,
+          "scratch_mib": 0,
+          "median_prefill_ms": 4433.88,
+          "median_peak_rss_bytes": 33210368,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 4605.85,
+              "peak_rss_bytes": 33161216,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 4697.45,
+              "peak_rss_bytes": 33226752,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 4433.88,
+              "peak_rss_bytes": 33177600,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 4430.8,
+              "peak_rss_bytes": 33210368,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 4429.24,
+              "peak_rss_bytes": 33243136,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            }
+          ]
+        },
+        {
+          "backend": "metal3",
+          "batch": 64,
+          "prompt_tokens": 453,
+          "scratch_mib": 3.8,
+          "median_prefill_ms": 204.37,
+          "median_peak_rss_bytes": 33603584,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 204.07,
+              "peak_rss_bytes": 33603584,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 204.48,
+              "peak_rss_bytes": 34078720,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 203.82,
+              "peak_rss_bytes": 33505280,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 204.37,
+              "peak_rss_bytes": 33619968,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 204.55,
+              "peak_rss_bytes": 33603584,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            }
+          ]
+        },
+        {
+          "backend": "mpp",
+          "batch": 64,
+          "prompt_tokens": 453,
+          "scratch_mib": 3.8,
+          "median_prefill_ms": 132.25,
+          "median_peak_rss_bytes": 33652736,
+          "output_matches_sequential": true,
+          "runs": [
+            {
+              "prefill_ms": 131.96,
+              "peak_rss_bytes": 33652736,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 132.25,
+              "peak_rss_bytes": 33734656,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 132.53,
+              "peak_rss_bytes": 33570816,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 131.31,
+              "peak_rss_bytes": 33669120,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            },
+            {
+              "prefill_ms": 132.3,
+              "peak_rss_bytes": 33603584,
+              "output_sha256": "9b0428a6eeaba873ea0d3f1acd2bd491fa53a86d91f2ccb71d2b7297fcf453b5",
+              "generated_tokens": 16
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

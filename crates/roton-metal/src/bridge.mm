@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -22,11 +23,12 @@ struct RotonTimingResult {
 
 struct GemmParams { uint32_t M; uint32_t N; uint32_t K; };
 struct RmsNormParams { uint32_t dim; float eps; };
-struct RopeParams { uint32_t head_dim; uint32_t pos; float theta; uint32_t neox; };
+struct RopeParams { uint32_t head_dim; uint32_t pos; float theta; uint32_t n_heads; uint32_t neox; };
 struct SwiGluParams { uint32_t n; float clamp_limit; };
 struct GemvParams { uint32_t out_dim; uint32_t in_dim; };
 struct AttnDecodeParams { uint32_t n_heads; uint32_t n_kv_heads; uint32_t head_dim; uint32_t seq_len; float scale; };
-struct KvWriteParams { uint32_t kv_dim; uint32_t pos; };
+struct KvWriteParams { uint32_t kv_dim; uint32_t pos; uint32_t rows; };
+struct PrefillPackParams { uint32_t kind; uint32_t N; uint32_t K; };
 
 static bool is_macos_26_or_newer() {
     NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
@@ -47,6 +49,8 @@ struct RotonMetalCtx {
     id<MTLCommandBuffer> batch_cb;
     id<MTLComputeCommandEncoder> batch_enc;
 
+    id<MTLComputePipelineState> pso_prefill_pack;
+    id<MTLComputePipelineState> pso_prefill_cast;
     id<MTLComputePipelineState> pso_gemm_m3;
     id<MTLComputePipelineState> pso_gemm_mpp_f16;
     id<MTLComputePipelineState> pso_gemm_mpp_w8a16;
@@ -162,6 +166,8 @@ extern "C" RotonMetalCtx* roton_ctx_create(
         ctx->batch_enc = nil;
         ctx->supports_metal4 = 0;
 
+        ctx->pso_prefill_pack = make_pso(dev, lib_ops, @"prefill_pack_weights", err_out, err_cap);
+        ctx->pso_prefill_cast = make_pso(dev, lib_ops, @"prefill_cast_f16", err_out, err_cap);
         ctx->pso_gemm_m3 = make_pso(dev, lib_m3, @"gemm_f16_metal3", err_out, err_cap);
         ctx->pso_rmsnorm = make_pso(dev, lib_ops, @"rmsnorm_f32", err_out, err_cap);
         ctx->pso_rmsnorm_heads = make_pso(dev, lib_ops, @"rmsnorm_heads_f32", err_out, err_cap);
@@ -181,7 +187,7 @@ extern "C" RotonMetalCtx* roton_ctx_create(
         ctx->pso_f32_gemv = make_pso(dev, lib_ops, @"f32_gemv_f32", err_out, err_cap);
         ctx->pso_gqa_decode = make_pso(dev, lib_ops, @"gqa_attention_decode_f32", err_out, err_cap);
 
-        if (!ctx->pso_gemm_m3 || !ctx->pso_rmsnorm || !ctx->pso_rmsnorm_heads || !ctx->pso_rope ||
+        if (!ctx->pso_prefill_pack || !ctx->pso_prefill_cast || !ctx->pso_gemm_m3 || !ctx->pso_rmsnorm || !ctx->pso_rmsnorm_heads || !ctx->pso_rope ||
             !ctx->pso_swiglu || !ctx->pso_add_residual || !ctx->pso_add_bias || !ctx->pso_kv_write ||
             !ctx->pso_q8_0_gemv || !ctx->pso_q4_0_gemv || !ctx->pso_q4_k_gemv || !ctx->pso_q6_k_gemv ||
             !ctx->pso_q5_1_gemv || !ctx->pso_q5_0_gemv || !ctx->pso_q5_k_gemv ||
@@ -445,7 +451,7 @@ extern "C" void roton_op_rope(
     RotonTimingResult* out
 ) {
     @autoreleasepool {
-        RopeParams p{head_dim, pos, theta, neox};
+        RopeParams p{head_dim, pos, theta, n_heads, neox};
         dispatch_or_batch(ctx, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:ctx->pso_rope];
             [enc setBuffer:x->buf offset:0 atIndex:0];
@@ -532,7 +538,7 @@ extern "C" void roton_op_kv_write(
     RotonTimingResult* out
 ) {
     @autoreleasepool {
-        KvWriteParams p{kv_dim, pos};
+        KvWriteParams p{kv_dim, pos, 1};
         uint32_t tg = (kv_dim + 255) / 256;
         dispatch_or_batch(ctx, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:ctx->pso_kv_write];
@@ -614,6 +620,77 @@ extern "C" void roton_op_gqa_decode(
             [enc setBuffer:y->buf offset:0 atIndex:3];
             [enc setBytes:&p length:sizeof(p) atIndex:4];
             [enc dispatchThreadgroups:MTLSizeMake(n_heads, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        }, out);
+    }
+}
+
+extern "C" int32_t roton_has_mpp(RotonMetalCtx* ctx) {
+    return ctx->pso_gemm_mpp_f16 != nil;
+}
+
+extern "C" void roton_op_prefill_pack(
+    RotonMetalCtx* ctx, uint32_t kind, RotonMetalBuf* w, size_t w_offset,
+    RotonMetalBuf* x, RotonMetalBuf* a, RotonMetalBuf* b,
+    uint32_t M, uint32_t N, uint32_t K, RotonTimingResult* out
+) {
+    @autoreleasepool {
+        PrefillPackParams p{kind, N, K};
+        uint32_t count = M * K;
+        dispatch_or_batch(ctx, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_prefill_cast];
+            [enc setBuffer:x->buf offset:0 atIndex:0];
+            [enc setBuffer:a->buf offset:0 atIndex:1];
+            [enc setBytes:&count length:sizeof(count) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake((count + 255) / 256, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc setComputePipelineState:ctx->pso_prefill_pack];
+            [enc setBuffer:w->buf offset:w_offset atIndex:0];
+            [enc setBuffer:b->buf offset:0 atIndex:1];
+            [enc setBytes:&p length:sizeof(p) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake((N * K + 255) / 256, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }, out);
+    }
+}
+
+extern "C" void roton_op_prefill_attention(
+    RotonMetalCtx* ctx, RotonMetalBuf* q, RotonMetalBuf* k, RotonMetalBuf* v,
+    RotonMetalBuf* kc, RotonMetalBuf* vc, RotonMetalBuf* y,
+    uint32_t rows, uint32_t pos, uint32_t heads, uint32_t kv_heads,
+    uint32_t hd, float theta, uint32_t neox, RotonTimingResult* out
+) {
+    @autoreleasepool {
+        RopeParams rq{hd, pos, theta, heads, neox};
+        RopeParams rk{hd, pos, theta, kv_heads, neox};
+        KvWriteParams kw{kv_heads * hd, pos, rows};
+        AttnDecodeParams attn{heads, kv_heads, hd, pos + 1, 1.0f / sqrtf(float(hd))};
+        uint32_t count = rows * kv_heads * hd;
+        dispatch_or_batch(ctx, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_rope];
+            [enc setBuffer:q->buf offset:0 atIndex:0];
+            [enc setBytes:&rq length:sizeof(rq) atIndex:1];
+            [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
+                threadsPerThreadgroup:MTLSizeMake(hd / 2, 1, 1)];
+            [enc setBuffer:k->buf offset:0 atIndex:0];
+            [enc setBytes:&rk length:sizeof(rk) atIndex:1];
+            [enc dispatchThreadgroups:MTLSizeMake(kv_heads, rows, 1)
+                threadsPerThreadgroup:MTLSizeMake(hd / 2, 1, 1)];
+            [enc setComputePipelineState:ctx->pso_kv_write];
+            [enc setBuffer:k->buf offset:0 atIndex:0];
+            [enc setBuffer:v->buf offset:0 atIndex:1];
+            [enc setBuffer:kc->buf offset:0 atIndex:2];
+            [enc setBuffer:vc->buf offset:0 atIndex:3];
+            [enc setBytes:&kw length:sizeof(kw) atIndex:4];
+            [enc dispatchThreadgroups:MTLSizeMake((count + 255) / 256, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc setComputePipelineState:ctx->pso_gqa_decode];
+            [enc setBuffer:q->buf offset:0 atIndex:0];
+            [enc setBuffer:kc->buf offset:0 atIndex:1];
+            [enc setBuffer:vc->buf offset:0 atIndex:2];
+            [enc setBuffer:y->buf offset:0 atIndex:3];
+            [enc setBytes:&attn length:sizeof(attn) atIndex:4];
+            [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
                 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
         }, out);
     }

@@ -16,28 +16,29 @@
 
 `roton` is an experimental **Rust and Metal local LLM inference engine for Apple Silicon Macs**. It memory-maps GGUF weights into Metal buffers and ships as a prebuilt macOS arm64 binary, needing no Cargo, Rust, Python, Xcode, or dependencies beyond macOS system libraries.
 
-Today, the runner supports dense llama-architecture models with greedy decoding and sequential prefill. SmolLM2-135M-Instruct has been tested in Q8_0, Q4_K_M, Q5_K_M and Q5_K_S. The next priority is connecting **batched Metal 4 / MPP prefill** to real model inference; current MPP numbers below are standalone kernel measurements.
+v0.3.0 adds **chunked prompt prefill through Metal 3 or Metal 4 / MPP** to the dense llama GGUF runner. Enable it with `--prefill-batch 64`; sequential prefill remains the default. SmolLM2-135M-Instruct has been tested in Q8_0, Q4_K_M, Q5_K_M and Q5_K_S. Greedy decoding uses the existing packed-weight GEMV path.
 
 The first stage focuses on a single Mac. **Version 2 is planned to connect multiple Macs over Thunderbolt**, combining their memory to run larger models. MoE expert profiling and pruning are research directions, not shipped capabilities.
 
-> Named after the *roton* quasiparticle in Landau's theory of superfluidity — zero-friction token flow across unified memory.
+> Named after the *roton* quasiparticle in Landau's theory of superfluidity.
 
-> Timing note: current CLI decode throughput counts forward steps after prefill (including a stop-token prediction) and excludes streaming output time. The first output token is predicted during prefill. The historical v0.2.0 numbers below used the earlier timing convention and are not directly comparable.
+> Timing note: current CLI decode throughput counts forward steps after prefill (including a stop-token prediction) and excludes streaming output time. The first output token is predicted during prefill.
 
 ## Measured Performance (Apple M5 Pro · Apple10 · macOS 26)
 
-### End-to-End Inference (`roton run`, real GGUF checkpoint)
+### Model prefill: sequential vs Metal 3 vs MPP (`v0.3.0`)
 
-Measured locally on an Apple M5 Pro (48 GiB unified memory) with zero-copy `mmap` → Metal `newBufferWithBytesNoCopy` and single-command-buffer per-token execution:
+SmolLM2-135M-Instruct **Q5_K_S**, Apple M5 Pro, 48 GiB, macOS 26. Each cell is the median of 5 runs after one warmup, on the same model and prompt. Batch size: 64. This measures model-side prefill, including weight staging and final logits; process startup and model loading are excluded.
 
-```bash
-./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
-  "The capital of France is" --max-tokens 64 --max-ctx 256
-```
+| Prompt tokens | Sequential GEMV | Metal 3 batch 64 | MPP batch 64 | Sequential / MPP |
+|---:|---:|---:|---:|---:|
+| 5 | 25.22 ms | 30.17 ms | 20.74 ms | 1.22× |
+| 117 | 501.49 ms | 53.43 ms | 32.77 ms | 15.30× |
+| 453 | 4433.88 ms | 204.37 ms | 132.25 ms | 33.53× |
 
-| Model | Quant | Prompt | Output Start | Prefill | Decode |
-|---|---|---:|---|---:|---:|
-| **SmolLM2-135M-Instruct** (`bartowski/SmolLM2-135M-Instruct-GGUF`) | `Q8_0` (138 MB) | 5 tok | `" Paris."` (64 tok) | **134.0 tok/s** | **353.3 tok/s** |
+All three paths produced the same 16-token continuation for these inputs. FP16 prefill can change outputs on other prompts. On the shortest input, Metal 3 batching was slower than sequential execution. These are comparisons **within roton**, not against llama.cpp or MLX.
+
+[Raw results, memory figures and reproduction commands](docs/BENCHMARKS.md).
 
 ### Microbenchmarks (`roton bench`, runtime-compiled MSL vs CPU ref)
 
@@ -58,8 +59,8 @@ Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode requir
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # Continue only if the checksum passes
 tar -xzf roton-macos-arm64.tar.gz
@@ -92,7 +93,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## Current Support Scope & Limitations (`v0.2.3`)
+## Current Support Scope & Limitations (`v0.3.0`)
 
 - **Verified end-to-end today (`roton run`):**
   - Standard dense `llama` GGUF models with tied or untied `output.weight`, verified on **`SmolLM2-135M-Instruct-Q8_0.gguf`** (`bartowski/SmolLM2-135M-Instruct-GGUF`, 138 MB).
@@ -100,12 +101,23 @@ cargo build --release --locked
   - Zero-copy `mmap` → Metal `newBufferWithBytesNoCopy`, built-in GGUF BPE / SentencePiece tokenizer, and single-command-buffer per-token GPU execution.
 - **Current limitations:**
   - **Greedy decoding only** (temperature / top-p sampling not yet wired into `roton run`).
-  - **Sequential token-by-token prefill** (batched Metal 4 / MPP prompt prefill is next on the roadmap).
+  - **Sequential prefill by default**; chunked FP16 prefill is opt-in and can change numerical rounding and generated tokens.
   - **Qwen, MoE (`Qwen3.6` / `LFM2.5`), and GLM-5.x** native runners and OpenAI/Anthropic HTTP serving are planned milestones (not yet implemented in `roton run`).
+
+## Chunked prompt prefill
+
+```sh
+roton run SmolLM2-135M-Instruct-Q8_0.gguf "Your prompt here" \
+  --max-tokens 32 --max-ctx 1024 --prefill-batch 64 --prefill-backend auto
+```
+
+Use `--prefill-batch 1` for the original sequential path, or 2–512 to process a chunk at a time. `--prefill-backend auto|metal3|mpp` chooses the FP16 matrix-multiply backend. The CLI reports the path used, elapsed prefill time and allocated scratch memory.
+
+For each projection, the GPU unpacks GGUF weights into one reusable FP16 transpose buffer. Activations are cast to FP16 and matrix products accumulate into FP32 output. Weights stay mmap-backed; decode and the final LM head use packed GEMV. There is no full-model FP16 cache. Scratch is capped at 512 MiB; configurations above the cap return an error. Causal GQA and absolute-position RoPE handle chunk boundaries and preserve the KV cache for subsequent decode.
 
 ## Mixed-quant GGUF models
 
-v0.2.3 adds Q5_0, Q5_1 and Q5_K decoding and Metal GEMV. Mixed files can contain several tensor types: SmolLM2 Q4_K_M uses Q5_0 fallback tensors, while Q5_K_M and Q5_K_S use Q5_1 on dimensions that are not multiples of 256. These files now run; the old v0.2.1 binary rejected them.
+Support for Q5_0, Q5_1 and Q5_K decoding and Metal GEMV was added in v0.2.3. Mixed files can contain several tensor types: SmolLM2 Q4_K_M uses Q5_0 fallback tensors, while Q5_K_M and Q5_K_S use Q5_1 on dimensions that are not multiples of 256. These files now run; the old v0.2.1 binary rejected them.
 
 ```sh
 curl -fL -o SmolLM2-135M-Instruct-Q4_K_M.gguf \
@@ -114,11 +126,11 @@ roton run SmolLM2-135M-Instruct-Q4_K_M.gguf \
   "The capital of France is" --max-tokens 32 --max-ctx 256
 ```
 
-See [validation and reproduction notes](docs/VALIDATION.md) for the tested files, upstream reference fixtures and numerical tolerances. Passing these checks does not establish full model parity or speed superiority over another engine.
+See [validation and reproduction notes](docs/VALIDATION.md) for the tested files, upstream reference fixtures and numerical tolerances. Passing these checks does not establish full model parity or faster performance than other engines.
 
 ## Hardware Dispatch
 
-The following paths describe GEMM benchmarks. The model runner currently uses quantized GEMV and sequential prefill; automatic per-model tuning is not implemented.
+Chunked prefill uses MPP FP16 when its pipeline compiles successfully, with Metal 3 fallback. For chunked prefill, pass `--prefill-backend metal3` or `mpp` to select a backend explicitly; unavailable MPP returns an error. Decode uses quantized GEMV. Automatic per-model tuning is not implemented.
 
 ```text
 roton startup probe (MTLDevice + NSProcessInfo)
