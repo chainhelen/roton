@@ -121,7 +121,8 @@ impl TensorInfo {
     }
 
     pub fn byte_len(&self) -> Option<u64> {
-        self.dtype.tensor_bytes(self.num_elements())
+        self.dtype
+            .tensor_bytes(self.dims.iter().try_fold(1u64, |n, &d| n.checked_mul(d))?)
     }
 }
 
@@ -437,13 +438,14 @@ impl MappedGguf {
         let t = self.file.tensor(name)?;
         let start = self.file.data_offset.checked_add(t.offset)? as usize;
         let len = t.byte_len()? as usize;
-        self.mmap.as_slice().get(start..start + len)
+        self.mmap.as_slice().get(start..start.checked_add(len)?)
     }
 
     /// Returns the byte offset of a named tensor relative to the start of the mmap buffer.
     pub fn tensor_file_offset(&self, name: &str) -> Option<usize> {
         let t = self.file.tensor(name)?;
-        Some(self.file.data_offset.checked_add(t.offset)? as usize)
+        self.tensor_bytes(name)?;
+        usize::try_from(self.file.data_offset.checked_add(t.offset)?).ok()
     }
 }
 
@@ -454,6 +456,19 @@ mod tests {
     fn push_str(buf: &mut Vec<u8>, s: &str) {
         buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
         buf.extend_from_slice(s.as_bytes());
+    }
+
+    #[test]
+    fn overflowing_tensor_size_is_rejected() {
+        let mut tensor = TensorInfo {
+            name: "invalid".into(),
+            dims: vec![u64::MAX, 2],
+            dtype: GgmlType::F32,
+            offset: 0,
+        };
+        assert_eq!(tensor.byte_len(), None);
+        tensor.dims = vec![u64::MAX];
+        assert_eq!(tensor.byte_len(), None);
     }
 
     #[test]

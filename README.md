@@ -18,6 +18,8 @@
 
 > Named after the *roton* quasiparticle in Landau's theory of superfluidity — zero-friction token flow across unified memory.
 
+> Timing note: current CLI decode throughput counts forward steps after prefill (including a stop-token prediction) and excludes streaming output time. The first output token is predicted during prefill. The historical v0.2.0 numbers below used the earlier timing convention and are not directly comparable.
+
 ## Measured Performance (Apple M5 Pro · Apple10 · macOS 26)
 
 ### End-to-End Inference (`roton run`, real GGUF checkpoint)

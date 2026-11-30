@@ -142,7 +142,7 @@ impl GgmlType {
     /// Computes exact tensor byte length given total element count.
     pub fn tensor_bytes(self, n_elements: u64) -> Option<u64> {
         let (blk_elems, blk_bytes) = self.block_layout()?;
-        Some(n_elements.div_ceil(blk_elems) * blk_bytes)
+        n_elements.div_ceil(blk_elems).checked_mul(blk_bytes)
     }
 }
 

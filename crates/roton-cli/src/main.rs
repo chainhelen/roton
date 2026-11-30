@@ -358,10 +358,11 @@ fn cmd_run(args: &[String]) -> ExitCode {
     match res {
         Ok((_ids, stats)) => {
             eprintln!(
-                "[roton] prefill: {} tok ({:.1} tok/s) | decode: {} tok ({:.1} tok/s)",
+                "[roton] prefill: {} tok ({:.1} tok/s) | generated: {} tok | decode: {} steps ({:.1} steps/s)",
                 stats.prompt_tokens,
                 stats.prefill_tok_s(),
                 stats.generated_tokens,
+                stats.decode_steps,
                 stats.decode_tok_s()
             );
             ExitCode::SUCCESS

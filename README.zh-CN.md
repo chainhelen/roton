@@ -18,6 +18,8 @@
 
 > 名称取自朗道超流理论中的准粒子 *roton（旋子）*——寓意 Token 在统一内存中零阻力高速流动。
 
+> 计时说明：当前 CLI 的 decode 吞吐按 prefill 之后的实际 forward 次数统计（包含预测停止 token 的步骤），不包含流式输出耗时。第一个输出 token 在 prefill 中预测。下方 v0.2.0 历史数据使用旧计时口径，不能直接比较。
+
 ## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
 
 ### 端到端真实模型推理（`roton run`，真实 GGUF 权重）

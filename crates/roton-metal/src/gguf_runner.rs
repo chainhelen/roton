@@ -32,6 +32,9 @@ pub struct GenerateStats {
     pub prompt_tokens: usize,
     pub generated_tokens: usize,
     pub prefill_ms: f64,
+    /// Forward steps after prefill, including a step that predicts a stop token.
+    pub decode_steps: usize,
+    /// Model execution time only; excludes streaming callbacks.
     pub decode_ms: f64,
 }
 
@@ -46,7 +49,7 @@ impl GenerateStats {
 
     pub fn decode_tok_s(&self) -> f64 {
         if self.decode_ms > 0.0 {
-            (self.generated_tokens as f64) / (self.decode_ms * 1e-3)
+            (self.decode_steps as f64) / (self.decode_ms * 1e-3)
         } else {
             0.0
         }
@@ -100,6 +103,30 @@ fn require_f32_norm_offset(mapped: &MappedGguf, name: &str) -> Result<usize, Str
         .ok_or_else(|| format!("invalid file offset for tensor {name}"))
 }
 
+fn validate_tensor(mapped: &MappedGguf, name: &str, dims: &[u64]) -> Result<(), String> {
+    let tensor = mapped
+        .file
+        .tensor(name)
+        .ok_or_else(|| format!("missing tensor: {name}"))?;
+    if tensor.dims != dims {
+        return Err(format!(
+            "tensor {name}: expected shape {dims:?}, found {:?}",
+            tensor.dims
+        ));
+    }
+    let (block, _) = tensor
+        .dtype
+        .block_layout()
+        .ok_or_else(|| format!("unknown dtype for {name}"))?;
+    if dims.is_empty() || dims.contains(&0) || !dims[0].is_multiple_of(block) {
+        return Err(format!("invalid quantization block alignment for {name}"));
+    }
+    mapped
+        .tensor_bytes(name)
+        .ok_or_else(|| format!("tensor {name} exceeds GGUF file bounds"))?;
+    Ok(())
+}
+
 fn validate_llama_config(tcfg: &TransformerConfig) -> Result<(), String> {
     if tcfg.architecture != "llama" {
         return Err(format!(
@@ -113,7 +140,11 @@ fn validate_llama_config(tcfg: &TransformerConfig) -> Result<(), String> {
     if tcfg.hidden_size == 0
         || tcfg.num_heads == 0
         || tcfg.num_kv_heads == 0
+        || tcfg.num_layers == 0
+        || tcfg.intermediate_size == 0
         || !tcfg.hidden_size.is_multiple_of(tcfg.num_heads)
+        || !tcfg.num_heads.is_multiple_of(tcfg.num_kv_heads)
+        || !(tcfg.hidden_size / tcfg.num_heads).is_multiple_of(2)
     {
         return Err("invalid transformer head/hidden dimensions in GGUF metadata".to_string());
     }
@@ -188,6 +219,30 @@ impl GgufRunner {
             });
         }
 
+        let d = tcfg.hidden_size as u64;
+        let kv = (tcfg.num_kv_heads * (tcfg.hidden_size / tcfg.num_heads)) as u64;
+        let ffn = tcfg.intermediate_size as u64;
+        validate_tensor(&mapped, "token_embd.weight", &[d, vocab_size as u64])?;
+        validate_tensor(&mapped, "output_norm.weight", &[d])?;
+        if mapped.file.tensor("output.weight").is_some() {
+            validate_tensor(&mapped, "output.weight", &[d, vocab_size as u64])?;
+        }
+        for i in 0..tcfg.num_layers {
+            for (suffix, dims) in [
+                ("attn_q.weight", vec![d, d]),
+                ("attn_k.weight", vec![d, kv]),
+                ("attn_v.weight", vec![d, kv]),
+                ("attn_output.weight", vec![d, d]),
+                ("ffn_gate.weight", vec![d, ffn]),
+                ("ffn_up.weight", vec![d, ffn]),
+                ("ffn_down.weight", vec![ffn, d]),
+                ("attn_norm.weight", vec![d]),
+                ("ffn_norm.weight", vec![d]),
+            ] {
+                validate_tensor(&mapped, &format!("blk.{i}.{suffix}"), &dims)?;
+            }
+        }
+
         // Zero-copy Metal view over the entire read-only mmap region.
         let weights_buf = unsafe {
             ctx.wrap_nocopy_buffer(mapped.mmap.as_ptr(), mapped.mmap.page_aligned_len())
@@ -237,6 +292,17 @@ impl GgufRunner {
         state: &mut DecodeState,
         token_id: u32,
         pos: usize,
+    ) -> Result<u32, String> {
+        self.forward_token_inner(ctx, state, token_id, pos, true)
+    }
+
+    fn forward_token_inner(
+        &self,
+        ctx: &MetalContext,
+        state: &mut DecodeState,
+        token_id: u32,
+        pos: usize,
+        compute_logits: bool,
     ) -> Result<u32, String> {
         let cfg = self.cfg;
         if pos >= cfg.max_seq_len {
@@ -354,6 +420,9 @@ impl GgufRunner {
                 ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
             }
 
+            if !compute_logits {
+                return Ok(());
+            }
             ctx.rmsnorm_with_config(
                 &state.x,
                 &self.weights_buf,
@@ -381,6 +450,9 @@ impl GgufRunner {
         step_res?;
         commit_res?;
 
+        if !compute_logits {
+            return Ok(0); // No next-token prediction is needed for intermediate prompt tokens.
+        }
         let logits = state.logits.as_f32_slice();
         let mut best_id = 0u32;
         let mut best_val = f32::NEG_INFINITY;
@@ -434,7 +506,9 @@ impl GgufRunner {
         if prompt_ids.is_empty() {
             prompt_ids.push(self.tokenizer.bos_id.unwrap_or(0));
         }
-        if prompt_ids.len() + max_tokens > self.cfg.max_seq_len {
+        if max_tokens > self.cfg.max_seq_len.saturating_sub(prompt_ids.len())
+            || prompt_ids.len() > self.cfg.max_seq_len
+        {
             return Err(format!(
                 "prompt ({}) + max_tokens ({max_tokens}) exceeds max_seq_len ({})",
                 prompt_ids.len(),
@@ -448,11 +522,13 @@ impl GgufRunner {
         let t_prefill = Instant::now();
         let mut next_tok = 0u32;
         for (pos, &tok) in prompt_ids.iter().enumerate() {
-            next_tok = self.forward_token(ctx, &mut state, tok, pos)?;
+            next_tok =
+                self.forward_token_inner(ctx, &mut state, tok, pos, pos + 1 == prompt_ids.len())?;
         }
         let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
 
-        let t_decode = Instant::now();
+        let mut decode_ms = 0.0;
+        let mut decode_steps = 0;
         let mut generated = Vec::with_capacity(max_tokens);
         let mut pending_bytes: Vec<u8> = Vec::new();
 
@@ -471,12 +547,14 @@ impl GgufRunner {
                 break;
             }
             let pos = prompt_ids.len() + step;
+            let step_start = Instant::now();
             next_tok = self.forward_token(ctx, &mut state, next_tok, pos)?;
+            decode_ms += step_start.elapsed().as_secs_f64() * 1000.0;
+            decode_steps += 1;
         }
         if !pending_bytes.is_empty() {
             on_piece(&String::from_utf8_lossy(&pending_bytes));
         }
-        let decode_ms = t_decode.elapsed().as_secs_f64() * 1000.0;
 
         let generated_tokens = generated.len();
         Ok((
@@ -485,6 +563,7 @@ impl GgufRunner {
                 prompt_tokens: prompt_ids.len(),
                 generated_tokens,
                 prefill_ms,
+                decode_steps,
                 decode_ms,
             },
         ))
@@ -829,7 +908,34 @@ mod tests {
         assert_eq!(gpu_tokens, cpu_tokens);
         assert_eq!(streamed, runner.tokenizer.decode(&cpu_tokens));
 
+        assert!(validate_tensor(&runner.mapped, "token_embd.weight", &[1, 1]).is_err());
+        let ids = runner.tokenizer.encode("hi hi", true);
+        assert!(ids.len() > 1);
+        let mut full = DecodeState::new(&ctx, runner.cfg).unwrap();
+        let mut fast = DecodeState::new(&ctx, runner.cfg).unwrap();
+        for (pos, &id) in ids.iter().enumerate() {
+            let expected = runner.forward_token(&ctx, &mut full, id, pos).unwrap();
+            let last = pos + 1 == ids.len();
+            let actual = runner
+                .forward_token_inner(&ctx, &mut fast, id, pos, last)
+                .unwrap();
+            if last {
+                assert_eq!(actual, expected);
+                assert_eq!(fast.logits.as_f32_slice(), full.logits.as_f32_slice());
+            }
+            for (a, b) in fast.k_caches.iter().zip(&full.k_caches) {
+                let used = (pos + 1) * runner.cfg.kv_dim();
+                assert_eq!(&a.as_f32_slice()[..used], &b.as_f32_slice()[..used]);
+            }
+        }
+        let (_, one_stats) = runner.generate_greedy(&ctx, "hi", 1, |_| {}).unwrap();
+        assert_eq!(one_stats.decode_steps, 0);
+        assert_eq!(one_stats.decode_tok_s(), 0.0);
+
         drop(runner);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+        assert!(GgufRunner::load(&ctx, &path, 32).is_err());
         let _ = std::fs::remove_file(&path);
     }
 }
