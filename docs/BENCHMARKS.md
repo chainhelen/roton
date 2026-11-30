@@ -1,5 +1,7 @@
 # Model prefill benchmark: roton v0.3.0
 
+For the newer same-model comparison with a pinned llama.cpp Metal build, including decode and whole-command latency, see [reference benchmarks](REFERENCE_BENCHMARKS.md). llama.cpp was faster on model-side prefill and decode in those tests.
+
 This compares three paths in the same inference engine: sequential packed-weight GEMV, chunked Metal 3 FP16 GEMM, and chunked Metal 4 / MPP FP16 GEMM. It is not a comparison against llama.cpp or MLX.
 
 ## Setup

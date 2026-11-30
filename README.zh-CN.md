@@ -40,6 +40,8 @@ v0.3.0 将 **Metal 3 / Metal 4 MPP 分块 Prefill** 接入了真实的稠密 lla
 
 [原始数据、内存说明与复现命令](docs/BENCHMARKS.md)。
 
+新增[固定版本 llama.cpp Metal 对照](docs/REFERENCE_BENCHMARKS.md)，在相同模型和提示词上同时测量 Decode 与整条命令耗时。**本轮所有配置中，llama.cpp 的模型侧 Prefill 和 Decode 都更快。** 五种配置在三个输入上的 32-token 输出文本一致，但这不代表一般性的整模型对齐。
+
 ### 算子微基准（`roton bench`，运行时编译 MSL + CPU 参考校验）
 
 | 计算阶段 / 算子路径 | 规模 | GPU 耗时 | 实测算力 / 带宽 | 加速比 | 精度校验 |

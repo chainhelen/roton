@@ -22,6 +22,8 @@ Tested on an Apple M5 Pro, 48 GiB unified memory, macOS 26. This release adds op
 
 ## Real-model smoke tests
 
+The [pinned llama.cpp Metal comparison](REFERENCE_BENCHMARKS.md) additionally checks identical 32-token output text across three raw prompts and five configurations on the same Q5_K_S file. All 75 measured runs agree within each prompt. This is a narrow text-output check, not token-ID or logit parity across workloads.
+
 Source: [bartowski/SmolLM2-135M-Instruct-GGUF](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF). These are different quantizations of one small model, not validation of other model families.
 
 | File suffix | Bytes | SHA256 |

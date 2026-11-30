@@ -40,6 +40,8 @@ All three paths produced the same 16-token continuation for these inputs. FP16 p
 
 [Raw results, memory figures and reproduction commands](docs/BENCHMARKS.md).
 
+A [separate pinned llama.cpp Metal comparison](docs/REFERENCE_BENCHMARKS.md) now includes decode and whole-command latency on the same model and prompts. **llama.cpp was faster in model-side prefill and decode in every tested configuration.** The five configurations produced matching 32-token output text on these three inputs; this is not general model parity.
+
 ### Microbenchmarks (`roton bench`, runtime-compiled MSL vs CPU ref)
 
 | Workload / Kernel Path | Shape | GPU Time | Throughput / Bandwidth | Speedup | Parity |

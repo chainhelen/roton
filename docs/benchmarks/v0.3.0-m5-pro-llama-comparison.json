@@ -1,0 +1,1407 @@
+{
+  "schema_version": 1,
+  "measured_at_utc": "2026-11-30T08:10:23.888975+00:00",
+  "model": "SmolLM2-135M-Instruct-Q5_K_S.gguf",
+  "model_sha256": "604c0c03ddcc3539d54705d0a165bd7ea8e7e9f5acb4bc8456cf136ef09d9a4e",
+  "device": "roton 0.3.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)",
+  "macos": "26.6.2",
+  "roton_commit": "db0ae722ce35850bbed3af6c32e70133580e5564",
+  "roton_binary_sha256": "337d0b6d3d10f101a67c7a35494229e208f5d33cc16d2133840dd0ba2df9f7b9",
+  "llama_commit": "9a278b02b83d476d7c9758c8c91e32392f896e66",
+  "llama_source_status": "",
+  "llama_version": "version: 1.1.0-dev (build 1, commit 9a278b0)\nbuilt with AppleClang 17.0.0.17000013 for Darwin arm64",
+  "llama_binary_sha256": "70e7c92940774d00f956ba9f62365410dc351e506cede4ed89459101007a0859",
+  "llama_libraries_sha256": {
+    "libggml-base.1.1.1.dylib": "b4fad072bb038c9fe2b56e51c9107279507795cd8631c35c08f723ae4b69d9e3",
+    "libggml-blas.1.1.1.dylib": "746efa0d77a0d94b57225a58ecaf3f31d7eceb2a1a50c0ac522cec3e5ebbefbb",
+    "libggml-cpu.1.1.1.dylib": "1329c9883b7b61bf3b2fd1e93ba4c65e4d20e7a6eebc15d325947064659373fe",
+    "libggml-metal.1.1.1.dylib": "49eefcb4fcc4f7a1587669c3a7b36584dfb586edcb5384532d70f0d2ef7a6ab9",
+    "libggml.1.1.1.dylib": "2baf7780095fc7dc28f4f48e6c686b76dbae6c4b6a638465db05c8a012d560a5",
+    "libllama-common.1.1.0.dylib": "b406759e11db1efe9371c20902b48a829caa5bd8dec92766d56e2bd50b117e86",
+    "libllama-completion-impl.dylib": "d882da9548db8911dcb9f3686771565104f51d6411edc271c6a1327d162f3149",
+    "libllama.1.1.0.dylib": "7ea7f911fa677486469e7e6051b64c81b069342060200da224ae3d02dfa45a27"
+  },
+  "repeats": 5,
+  "warmup_runs": 1,
+  "max_tokens": 32,
+  "max_context": 1024,
+  "threads": 6,
+  "configs": [
+    {
+      "name": "roton-sequential",
+      "engine": "roton",
+      "batch": 1,
+      "kv": "f32"
+    },
+    {
+      "name": "roton-metal3-64",
+      "engine": "roton",
+      "batch": 64,
+      "backend": "metal3",
+      "kv": "f32"
+    },
+    {
+      "name": "roton-mpp-64",
+      "engine": "roton",
+      "batch": 64,
+      "backend": "mpp",
+      "kv": "f32"
+    },
+    {
+      "name": "llama-metal-64-f32",
+      "engine": "llama",
+      "batch": 64,
+      "kv": "f32",
+      "flash": "off"
+    },
+    {
+      "name": "llama-metal-512-f16",
+      "engine": "llama",
+      "batch": 512,
+      "kv": "f16",
+      "flash": "auto"
+    }
+  ],
+  "methodology": "One fresh process per trial; one discarded warmup per case/config; measured configs rotate by trial; llama internal default warmup enabled. No chat template or prompt cache. Greedy generation. No parallel benchmark jobs.",
+  "limits": "Native prefill/decode timers have different boundaries and are not end-to-end latency. Wall time includes startup, loading, internal warmup, output and teardown. RSS excludes some GPU/unified memory. Output text agreement is not logit/quality parity. First output token is predicted during prefill; decode steps exclude it. Repeated synthetic prompts are not a quality workload.",
+  "cases": [
+    {
+      "name": "short",
+      "prompt": "The capital of France is",
+      "results": [
+        {
+          "config": "roton-sequential",
+          "warmup": {
+            "prompt_tokens": 5,
+            "generated_tokens": 32,
+            "prefill_ms": 33.03,
+            "decode_steps": 31,
+            "decode_steps_per_s": 372.2,
+            "peak_rss_bytes": 33226752,
+            "wall_ms": 175.35387491807342,
+            "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+            "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 26.21,
+              "decode_steps": 31,
+              "decode_steps_per_s": 365.1,
+              "peak_rss_bytes": 33161216,
+              "wall_ms": 156.90945810638368,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 25.9,
+              "decode_steps": 31,
+              "decode_steps_per_s": 366.0,
+              "peak_rss_bytes": 33161216,
+              "wall_ms": 153.3890829887241,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 26.08,
+              "decode_steps": 31,
+              "decode_steps_per_s": 363.3,
+              "peak_rss_bytes": 33210368,
+              "wall_ms": 152.46404195204377,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 26.77,
+              "decode_steps": 31,
+              "decode_steps_per_s": 356.7,
+              "peak_rss_bytes": 33193984,
+              "wall_ms": 154.8344159964472,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 26.39,
+              "decode_steps": 31,
+              "decode_steps_per_s": 371.3,
+              "peak_rss_bytes": 33128448,
+              "wall_ms": 151.64016699418426,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 26.21,
+            "decode_steps_per_s": 365.1,
+            "wall_ms": 153.3890829887241,
+            "peak_rss_bytes": 33161216
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "roton-metal3-64",
+          "warmup": {
+            "prompt_tokens": 5,
+            "generated_tokens": 32,
+            "prefill_ms": 28.1,
+            "decode_steps": 31,
+            "decode_steps_per_s": 371.4,
+            "peak_rss_bytes": 33390592,
+            "wall_ms": 153.5718331579119,
+            "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+            "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 27.91,
+              "decode_steps": 31,
+              "decode_steps_per_s": 370.1,
+              "peak_rss_bytes": 33456128,
+              "wall_ms": 152.40716701373458,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 28.55,
+              "decode_steps": 31,
+              "decode_steps_per_s": 373.9,
+              "peak_rss_bytes": 33374208,
+              "wall_ms": 150.67479107528925,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 27.36,
+              "decode_steps": 31,
+              "decode_steps_per_s": 373.1,
+              "peak_rss_bytes": 33423360,
+              "wall_ms": 151.16974990814924,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 28.0,
+              "decode_steps": 31,
+              "decode_steps_per_s": 369.0,
+              "peak_rss_bytes": 33488896,
+              "wall_ms": 152.31120819225907,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 27.61,
+              "decode_steps": 31,
+              "decode_steps_per_s": 373.5,
+              "peak_rss_bytes": 33472512,
+              "wall_ms": 152.32929191552103,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 27.91,
+            "decode_steps_per_s": 373.1,
+            "wall_ms": 152.31120819225907,
+            "peak_rss_bytes": 33456128
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "roton-mpp-64",
+          "warmup": {
+            "prompt_tokens": 5,
+            "generated_tokens": 32,
+            "prefill_ms": 20.04,
+            "decode_steps": 31,
+            "decode_steps_per_s": 365.3,
+            "peak_rss_bytes": 33406976,
+            "wall_ms": 146.88612497411668,
+            "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+            "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 20.61,
+              "decode_steps": 31,
+              "decode_steps_per_s": 368.6,
+              "peak_rss_bytes": 33521664,
+              "wall_ms": 144.594666082412,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 20.65,
+              "decode_steps": 31,
+              "decode_steps_per_s": 367.9,
+              "peak_rss_bytes": 33406976,
+              "wall_ms": 146.43962518312037,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 20.57,
+              "decode_steps": 31,
+              "decode_steps_per_s": 370.4,
+              "peak_rss_bytes": 33423360,
+              "wall_ms": 145.68145899102092,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 21.13,
+              "decode_steps": 31,
+              "decode_steps_per_s": 368.4,
+              "peak_rss_bytes": 33439744,
+              "wall_ms": 145.3126249834895,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": 32,
+              "prefill_ms": 20.52,
+              "decode_steps": 31,
+              "decode_steps_per_s": 362.6,
+              "peak_rss_bytes": 33423360,
+              "wall_ms": 146.484375,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 20.61,
+            "decode_steps_per_s": 368.4,
+            "wall_ms": 145.68145899102092,
+            "peak_rss_bytes": 33423360
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "llama-metal-64-f32",
+          "warmup": {
+            "prompt_tokens": 5,
+            "generated_tokens": null,
+            "prefill_ms": 5.23,
+            "decode_steps": 31,
+            "decode_steps_per_s": 473.67,
+            "peak_rss_bytes": 339230720,
+            "wall_ms": 3465.9909589681774,
+            "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+            "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+            "backend_evidence": [
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 64",
+              "llama_context: flash_attn            = disabled",
+              "ggml_metal_init: picking default device: Apple M5 Pro",
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 64",
+              "llama_context: flash_attn            = disabled",
+              "ggml_metal_init: picking default device: Apple M5 Pro"
+            ]
+          },
+          "runs": [
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 3.61,
+              "decode_steps": 31,
+              "decode_steps_per_s": 448.48,
+              "peak_rss_bytes": 323469312,
+              "wall_ms": 204.22129216603935,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 5.16,
+              "decode_steps": 31,
+              "decode_steps_per_s": 445.27,
+              "peak_rss_bytes": 322404352,
+              "wall_ms": 213.32904207520187,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 5.15,
+              "decode_steps": 31,
+              "decode_steps_per_s": 465.52,
+              "peak_rss_bytes": 321355776,
+              "wall_ms": 212.84866705536842,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 5.32,
+              "decode_steps": 31,
+              "decode_steps_per_s": 469.68,
+              "peak_rss_bytes": 325156864,
+              "wall_ms": 211.79404202848673,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 3.61,
+              "decode_steps": 31,
+              "decode_steps_per_s": 454.54,
+              "peak_rss_bytes": 325337088,
+              "wall_ms": 201.3172919396311,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 5.15,
+            "decode_steps_per_s": 454.54,
+            "wall_ms": 211.79404202848673,
+            "peak_rss_bytes": 323469312
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "llama-metal-512-f16",
+          "warmup": {
+            "prompt_tokens": 5,
+            "generated_tokens": null,
+            "prefill_ms": 6.55,
+            "decode_steps": 31,
+            "decode_steps_per_s": 501.69,
+            "peak_rss_bytes": 295878656,
+            "wall_ms": 292.9537920281291,
+            "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+            "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+            "backend_evidence": [
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 512",
+              "llama_context: flash_attn            = auto",
+              "ggml_metal_init: picking default device: Apple M5 Pro",
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 512",
+              "llama_context: flash_attn            = auto",
+              "ggml_metal_init: picking default device: Apple M5 Pro"
+            ]
+          },
+          "runs": [
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 3.15,
+              "decode_steps": 31,
+              "decode_steps_per_s": 511.61,
+              "peak_rss_bytes": 303366144,
+              "wall_ms": 196.72604114748538,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 3.05,
+              "decode_steps": 31,
+              "decode_steps_per_s": 497.53,
+              "peak_rss_bytes": 296304640,
+              "wall_ms": 203.68424989283085,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 3.2,
+              "decode_steps": 31,
+              "decode_steps_per_s": 502.51,
+              "peak_rss_bytes": 299548672,
+              "wall_ms": 198.62016686238348,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 7.87,
+              "decode_steps": 31,
+              "decode_steps_per_s": 522.47,
+              "peak_rss_bytes": 300171264,
+              "wall_ms": 203.94704211503267,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 5,
+              "generated_tokens": null,
+              "prefill_ms": 3.4,
+              "decode_steps": 31,
+              "decode_steps_per_s": 489.18,
+              "peak_rss_bytes": 300679168,
+              "wall_ms": 201.44737511873245,
+              "output_sha256": "f3d647a4a9632613d3447f2459bf86e344e52787eebbdb44a9081573cb5cd9ff",
+              "output_text": " Paris. Paris is a city known for its historical landmarks, art, fashion, and cuisine. It is the political and cultural center of France, and is the",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 3.2,
+            "decode_steps_per_s": 502.51,
+            "wall_ms": 201.44737511873245,
+            "peak_rss_bytes": 300171264
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        }
+      ]
+    },
+    {
+      "name": "medium",
+      "prompt": "The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is",
+      "results": [
+        {
+          "config": "roton-sequential",
+          "warmup": {
+            "prompt_tokens": 117,
+            "generated_tokens": 32,
+            "prefill_ms": 464.73,
+            "decode_steps": 31,
+            "decode_steps_per_s": 152.2,
+            "peak_rss_bytes": 33226752,
+            "wall_ms": 712.6659168861806,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 467.21,
+              "decode_steps": 31,
+              "decode_steps_per_s": 152.2,
+              "peak_rss_bytes": 33193984,
+              "wall_ms": 713.8615001458675,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 468.29,
+              "decode_steps": 31,
+              "decode_steps_per_s": 152.0,
+              "peak_rss_bytes": 33112064,
+              "wall_ms": 713.8402909040451,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 472.55,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.8,
+              "peak_rss_bytes": 33226752,
+              "wall_ms": 718.5509589035064,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 463.52,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.2,
+              "peak_rss_bytes": 33226752,
+              "wall_ms": 709.8454169463366,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 467.02,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.4,
+              "peak_rss_bytes": 33243136,
+              "wall_ms": 712.8799168858677,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 467.21,
+            "decode_steps_per_s": 151.8,
+            "wall_ms": 713.8402909040451,
+            "peak_rss_bytes": 33226752
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "roton-metal3-64",
+          "warmup": {
+            "prompt_tokens": 117,
+            "generated_tokens": 32,
+            "prefill_ms": 58.38,
+            "decode_steps": 31,
+            "decode_steps_per_s": 151.8,
+            "peak_rss_bytes": 33652736,
+            "wall_ms": 326.61141688004136,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 50.97,
+              "decode_steps": 31,
+              "decode_steps_per_s": 152.0,
+              "peak_rss_bytes": 33669120,
+              "wall_ms": 299.08137512393296,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 49.68,
+              "decode_steps": 31,
+              "decode_steps_per_s": 149.1,
+              "peak_rss_bytes": 33914880,
+              "wall_ms": 300.7342079654336,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 49.74,
+              "decode_steps": 31,
+              "decode_steps_per_s": 152.0,
+              "peak_rss_bytes": 33734656,
+              "wall_ms": 295.33433401957154,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 50.67,
+              "decode_steps": 31,
+              "decode_steps_per_s": 152.1,
+              "peak_rss_bytes": 33800192,
+              "wall_ms": 295.65433296374977,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 50.09,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.6,
+              "peak_rss_bytes": 33718272,
+              "wall_ms": 297.0749579835683,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 50.09,
+            "decode_steps_per_s": 152.0,
+            "wall_ms": 297.0749579835683,
+            "peak_rss_bytes": 33734656
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "roton-mpp-64",
+          "warmup": {
+            "prompt_tokens": 117,
+            "generated_tokens": 32,
+            "prefill_ms": 30.63,
+            "decode_steps": 31,
+            "decode_steps_per_s": 150.9,
+            "peak_rss_bytes": 33570816,
+            "wall_ms": 276.3208751566708,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 31.58,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.4,
+              "peak_rss_bytes": 33669120,
+              "wall_ms": 276.99691615998745,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 32.1,
+              "decode_steps": 31,
+              "decode_steps_per_s": 149.9,
+              "peak_rss_bytes": 33619968,
+              "wall_ms": 281.8128338549286,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 31.64,
+              "decode_steps": 31,
+              "decode_steps_per_s": 152.0,
+              "peak_rss_bytes": 33685504,
+              "wall_ms": 275.6280000321567,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 31.6,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.7,
+              "peak_rss_bytes": 33619968,
+              "wall_ms": 277.03854092396796,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": 32,
+              "prefill_ms": 32.13,
+              "decode_steps": 31,
+              "decode_steps_per_s": 151.5,
+              "peak_rss_bytes": 33767424,
+              "wall_ms": 277.1909171715379,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 31.64,
+            "decode_steps_per_s": 151.5,
+            "wall_ms": 277.03854092396796,
+            "peak_rss_bytes": 33669120
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "llama-metal-64-f32",
+          "warmup": {
+            "prompt_tokens": 117,
+            "generated_tokens": null,
+            "prefill_ms": 256.56,
+            "decode_steps": 31,
+            "decode_steps_per_s": 482.6,
+            "peak_rss_bytes": 327286784,
+            "wall_ms": 467.591832857579,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+            "backend_evidence": [
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 64",
+              "llama_context: flash_attn            = disabled",
+              "ggml_metal_init: picking default device: Apple M5 Pro",
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 64",
+              "llama_context: flash_attn            = disabled",
+              "ggml_metal_init: picking default device: Apple M5 Pro"
+            ]
+          },
+          "runs": [
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 16.75,
+              "decode_steps": 31,
+              "decode_steps_per_s": 488.14,
+              "peak_rss_bytes": 322027520,
+              "wall_ms": 218.4557500295341,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 15.12,
+              "decode_steps": 31,
+              "decode_steps_per_s": 483.89,
+              "peak_rss_bytes": 323715072,
+              "wall_ms": 210.4025420267135,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 20.12,
+              "decode_steps": 31,
+              "decode_steps_per_s": 479.87,
+              "peak_rss_bytes": 325533696,
+              "wall_ms": 225.38129100576043,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 20.36,
+              "decode_steps": 31,
+              "decode_steps_per_s": 488.94,
+              "peak_rss_bytes": 325222400,
+              "wall_ms": 225.67775007337332,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 20.52,
+              "decode_steps": 31,
+              "decode_steps_per_s": 487.19,
+              "peak_rss_bytes": 323878912,
+              "wall_ms": 224.87291600555182,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 20.12,
+            "decode_steps_per_s": 487.19,
+            "wall_ms": 224.87291600555182,
+            "peak_rss_bytes": 323878912
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "llama-metal-512-f16",
+          "warmup": {
+            "prompt_tokens": 117,
+            "generated_tokens": null,
+            "prefill_ms": 87.93,
+            "decode_steps": 31,
+            "decode_steps_per_s": 534.54,
+            "peak_rss_bytes": 302940160,
+            "wall_ms": 288.6579998303205,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+            "backend_evidence": [
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 512",
+              "llama_context: flash_attn            = auto",
+              "ggml_metal_init: picking default device: Apple M5 Pro",
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 512",
+              "llama_context: flash_attn            = auto",
+              "ggml_metal_init: picking default device: Apple M5 Pro"
+            ]
+          },
+          "runs": [
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 12.47,
+              "decode_steps": 31,
+              "decode_steps_per_s": 528.22,
+              "peak_rss_bytes": 295501824,
+              "wall_ms": 208.84524984285235,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 8.18,
+              "decode_steps": 31,
+              "decode_steps_per_s": 502.13,
+              "peak_rss_bytes": 299073536,
+              "wall_ms": 203.67145910859108,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 15.38,
+              "decode_steps": 31,
+              "decode_steps_per_s": 549.47,
+              "peak_rss_bytes": 300564480,
+              "wall_ms": 212.35237503424287,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 11.3,
+              "decode_steps": 31,
+              "decode_steps_per_s": 533.21,
+              "peak_rss_bytes": 302628864,
+              "wall_ms": 211.17550018243492,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 117,
+              "generated_tokens": null,
+              "prefill_ms": 8.15,
+              "decode_steps": 31,
+              "decode_steps_per_s": 528.41,
+              "peak_rss_bytes": 297730048,
+              "wall_ms": 198.9892499987036,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 11.3,
+            "decode_steps_per_s": 528.41,
+            "wall_ms": 208.84524984285235,
+            "peak_rss_bytes": 299073536
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        }
+      ]
+    },
+    {
+      "name": "long",
+      "prompt": "The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is",
+      "results": [
+        {
+          "config": "roton-sequential",
+          "warmup": {
+            "prompt_tokens": 453,
+            "generated_tokens": 32,
+            "prefill_ms": 4386.59,
+            "decode_steps": 31,
+            "decode_steps_per_s": 55.0,
+            "peak_rss_bytes": 33243136,
+            "wall_ms": 4993.122125044465,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 4397.55,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33292288,
+              "wall_ms": 5001.433584140614,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 4395.5,
+              "decode_steps": 31,
+              "decode_steps_per_s": 54.9,
+              "peak_rss_bytes": 33308672,
+              "wall_ms": 5003.677208907902,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 4391.98,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33193984,
+              "wall_ms": 4997.656582854688,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 4393.64,
+              "decode_steps": 31,
+              "decode_steps_per_s": 54.8,
+              "peak_rss_bytes": 33177600,
+              "wall_ms": 5000.601375009865,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 4414.13,
+              "decode_steps": 31,
+              "decode_steps_per_s": 54.9,
+              "peak_rss_bytes": 33161216,
+              "wall_ms": 5020.3527910634875,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 4395.5,
+            "decode_steps_per_s": 54.9,
+            "wall_ms": 5001.433584140614,
+            "peak_rss_bytes": 33193984
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "roton-metal3-64",
+          "warmup": {
+            "prompt_tokens": 453,
+            "generated_tokens": 32,
+            "prefill_ms": 203.65,
+            "decode_steps": 31,
+            "decode_steps_per_s": 55.1,
+            "peak_rss_bytes": 33783808,
+            "wall_ms": 808.4148750640452,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 205.1,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33685504,
+              "wall_ms": 810.7617080677301,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 204.45,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33767424,
+              "wall_ms": 809.6898749936372,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 204.94,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33669120,
+              "wall_ms": 811.1372499261051,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 203.59,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.1,
+              "peak_rss_bytes": 33636352,
+              "wall_ms": 806.5070412121713,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 204.16,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.1,
+              "peak_rss_bytes": 33751040,
+              "wall_ms": 810.2402079384774,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 204.45,
+            "decode_steps_per_s": 55.0,
+            "wall_ms": 810.2402079384774,
+            "peak_rss_bytes": 33685504
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "roton-mpp-64",
+          "warmup": {
+            "prompt_tokens": 453,
+            "generated_tokens": 32,
+            "prefill_ms": 131.02,
+            "decode_steps": 31,
+            "decode_steps_per_s": 55.0,
+            "peak_rss_bytes": 33652736,
+            "wall_ms": 736.7442920804024,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital"
+          },
+          "runs": [
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 131.51,
+              "decode_steps": 31,
+              "decode_steps_per_s": 54.9,
+              "peak_rss_bytes": 33685504,
+              "wall_ms": 736.9839160237461,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 131.71,
+              "decode_steps": 31,
+              "decode_steps_per_s": 54.7,
+              "peak_rss_bytes": 33669120,
+              "wall_ms": 739.5590420346707,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 132.54,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33800192,
+              "wall_ms": 738.99408406578,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 132.03,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.0,
+              "peak_rss_bytes": 33701888,
+              "wall_ms": 739.3583750817925,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": 32,
+              "prefill_ms": 131.85,
+              "decode_steps": 31,
+              "decode_steps_per_s": 55.1,
+              "peak_rss_bytes": 33865728,
+              "wall_ms": 735.4166249278933,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 131.85,
+            "decode_steps_per_s": 55.0,
+            "wall_ms": 738.99408406578,
+            "peak_rss_bytes": 33701888
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "llama-metal-64-f32",
+          "warmup": {
+            "prompt_tokens": 453,
+            "generated_tokens": null,
+            "prefill_ms": 52.7,
+            "decode_steps": 31,
+            "decode_steps_per_s": 276.08,
+            "peak_rss_bytes": 326762496,
+            "wall_ms": 303.7563331890851,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+            "backend_evidence": [
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 64",
+              "llama_context: flash_attn            = disabled",
+              "ggml_metal_init: picking default device: Apple M5 Pro",
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 64",
+              "llama_context: flash_attn            = disabled",
+              "ggml_metal_init: picking default device: Apple M5 Pro"
+            ]
+          },
+          "runs": [
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 55.56,
+              "decode_steps": 31,
+              "decode_steps_per_s": 458.15,
+              "peak_rss_bytes": 325566464,
+              "wall_ms": 265.35037509165704,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 52.82,
+              "decode_steps": 31,
+              "decode_steps_per_s": 460.32,
+              "peak_rss_bytes": 322977792,
+              "wall_ms": 256.8931661080569,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 52.61,
+              "decode_steps": 31,
+              "decode_steps_per_s": 465.58,
+              "peak_rss_bytes": 325632000,
+              "wall_ms": 263.0686671473086,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 55.73,
+              "decode_steps": 31,
+              "decode_steps_per_s": 458.06,
+              "peak_rss_bytes": 327254016,
+              "wall_ms": 264.45750007405877,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 52.87,
+              "decode_steps": 31,
+              "decode_steps_per_s": 460.08,
+              "peak_rss_bytes": 318586880,
+              "wall_ms": 257.63112492859364,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 52.87,
+            "decode_steps_per_s": 460.08,
+            "wall_ms": 263.0686671473086,
+            "peak_rss_bytes": 325566464
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        },
+        {
+          "config": "llama-metal-512-f16",
+          "warmup": {
+            "prompt_tokens": 453,
+            "generated_tokens": null,
+            "prefill_ms": 151.25,
+            "decode_steps": 31,
+            "decode_steps_per_s": 539.43,
+            "peak_rss_bytes": 300269568,
+            "wall_ms": 363.26562496833503,
+            "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+            "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+            "backend_evidence": [
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 512",
+              "llama_context: flash_attn            = auto",
+              "ggml_metal_init: picking default device: Apple M5 Pro",
+              "load_tensors: offloaded 31/31 layers to GPU",
+              "llama_context: n_ubatch              = 512",
+              "llama_context: flash_attn            = auto",
+              "ggml_metal_init: picking default device: Apple M5 Pro"
+            ]
+          },
+          "runs": [
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 18.47,
+              "decode_steps": 31,
+              "decode_steps_per_s": 520.99,
+              "peak_rss_bytes": 304005120,
+              "wall_ms": 218.998207943514,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 1
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 13.33,
+              "decode_steps": 31,
+              "decode_steps_per_s": 527.16,
+              "peak_rss_bytes": 298385408,
+              "wall_ms": 212.69112499430776,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 2
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 13.23,
+              "decode_steps": 31,
+              "decode_steps_per_s": 536.74,
+              "peak_rss_bytes": 303529984,
+              "wall_ms": 202.04062503762543,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 3
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 15.34,
+              "decode_steps": 31,
+              "decode_steps_per_s": 533.96,
+              "peak_rss_bytes": 302546944,
+              "wall_ms": 216.81320806965232,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 4
+            },
+            {
+              "prompt_tokens": 453,
+              "generated_tokens": null,
+              "prefill_ms": 18.71,
+              "decode_steps": 31,
+              "decode_steps_per_s": 539.4,
+              "peak_rss_bytes": 298467328,
+              "wall_ms": 215.57245892472565,
+              "output_sha256": "b6a40838f21045faae99a8d16568c6e875ea370bf28f046c67db20c54821414d",
+              "output_text": " Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital of France is Paris. The capital",
+              "trial": 5
+            }
+          ],
+          "median": {
+            "prefill_ms": 15.34,
+            "decode_steps_per_s": 533.96,
+            "wall_ms": 215.57245892472565,
+            "peak_rss_bytes": 302546944
+          },
+          "output_matches_roton_sequential": true,
+          "stable_output": true
+        }
+      ]
+    }
+  ]
+}
