@@ -1,10 +1,11 @@
 use std::env;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 use roton_core::gguf::GgufFile;
 use roton_core::model::{CATALOG, FitStatus, evaluate_fit};
 use roton_core::quant::{f32_to_f16, quantize_q4_0, quantize_q8_0};
+use roton_core::sampler::SamplerConfig;
 use roton_metal::gguf_runner::{GgufRunner, PrefillOptions};
 use roton_metal::{
     BackendPath, GemmConfig, MetalContext, QuantGemvConfig, QuantGemvKind, probe_device,
@@ -19,7 +20,10 @@ fn print_usage() {
            roton bench [M N K]         Benchmark Prefill (Metal 3 vs Metal 4 MPP) & Decode GEMV\n\
            roton inspect <model.gguf>  Inspect GGUF v2/v3 metadata and tensor layout\n\
            roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N] [--prefill-batch 1..512] [--prefill-backend auto|metal3|mpp]\n\
-                                       Run greedy Metal inference (SmolLM2-135M-Instruct / llama GGUF)",
+                                       [--temp T] [--top-p P] [--seed S] [--chat] [--system S]\n\
+                                       Run Metal inference (llama / qwen2 / qwen3 dense GGUF)\n\
+           roton chat <model.gguf> [--max-tokens N] [--max-ctx N] [--prefill-batch N] [--temp T]\n\
+                                       Interactive multi-turn terminal chat",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -306,6 +310,9 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let mut max_tokens: usize = 32;
     let mut max_ctx: usize = 512;
     let mut prefill = PrefillOptions::default();
+    let mut sampler = SamplerConfig::greedy();
+    let mut use_chat = false;
+    let mut system_prompt: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -352,6 +359,49 @@ fn cmd_run(args: &[String]) -> ExitCode {
                     }
                 };
             }
+            "--temp" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f32>().ok()) {
+                    Some(t) if t >= 0.0 => sampler.temperature = t,
+                    _ => {
+                        eprintln!("error: --temp expects a non-negative float");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--top-p" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f32>().ok()) {
+                    Some(tp) if tp > 0.0 && tp <= 1.0 => sampler.top_p = tp,
+                    _ => {
+                        eprintln!("error: --top-p expects a float in (0, 1]");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--seed" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<u64>().ok()) {
+                    Some(sd) => sampler.seed = sd,
+                    _ => {
+                        eprintln!("error: --seed expects an unsigned integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--chat" => {
+                use_chat = true;
+            }
+            "--system" => {
+                i += 1;
+                match args.get(i) {
+                    Some(sp) => system_prompt = Some(sp.clone()),
+                    None => {
+                        eprintln!("error: --system expects a string");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             other if other.starts_with("--") => {
                 eprintln!("error: unknown option {other}");
                 return ExitCode::from(2);
@@ -377,11 +427,26 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
     };
 
+    let effective_prompt = if use_chat {
+        runner
+            .tokenizer
+            .format_chat_prompt(system_prompt.as_deref(), &[], &prompt)
+    } else {
+        prompt
+    };
+
     let mut stdout = io::stdout();
-    let res = runner.generate_greedy_with_prefill(&ctx, &prompt, max_tokens, prefill, |piece| {
-        let _ = write!(stdout, "{piece}");
-        let _ = stdout.flush();
-    });
+    let res = runner.generate_with_options(
+        &ctx,
+        &effective_prompt,
+        max_tokens,
+        prefill,
+        sampler,
+        |piece| {
+            let _ = write!(stdout, "{piece}");
+            let _ = stdout.flush();
+        },
+    );
     println!();
 
     match res {
@@ -416,6 +481,213 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_chat(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        eprintln!(
+            "usage: roton chat <model.gguf> [--max-tokens N] [--max-ctx N] [--prefill-batch 1..512] [--prefill-backend auto|metal3|mpp] [--temp T] [--top-p P] [--system S]"
+        );
+        return ExitCode::from(2);
+    }
+    let model_path = &args[0];
+    let mut max_tokens: usize = 256;
+    let mut max_ctx: usize = 2048;
+    let mut prefill = PrefillOptions {
+        batch_size: 64,
+        backend: None,
+    };
+    let mut sampler = SamplerConfig {
+        temperature: 0.7,
+        top_p: 0.9,
+        seed: 42,
+    };
+    let mut system_prompt: Option<String> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--max-tokens" | "-n" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => max_tokens = n,
+                    _ => {
+                        eprintln!("error: --max-tokens expects a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--max-ctx" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => max_ctx = n,
+                    _ => {
+                        eprintln!("error: --max-ctx expects a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--prefill-batch" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n @ 1..=512) => prefill.batch_size = n,
+                    _ => {
+                        eprintln!("error: --prefill-batch expects an integer in 1..=512");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--prefill-backend" => {
+                i += 1;
+                prefill.backend = match args.get(i).map(String::as_str) {
+                    Some("auto") => None,
+                    Some("metal3") => Some(BackendPath::Metal3Simdgroup),
+                    Some("mpp") => Some(BackendPath::Metal4Mpp),
+                    _ => {
+                        eprintln!("error: --prefill-backend expects auto, metal3, or mpp");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            "--temp" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f32>().ok()) {
+                    Some(t) if t >= 0.0 => sampler.temperature = t,
+                    _ => {
+                        eprintln!("error: --temp expects a non-negative float");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--top-p" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<f32>().ok()) {
+                    Some(tp) if tp > 0.0 && tp <= 1.0 => sampler.top_p = tp,
+                    _ => {
+                        eprintln!("error: --top-p expects a float in (0, 1]");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--system" => {
+                i += 1;
+                match args.get(i) {
+                    Some(sp) => system_prompt = Some(sp.clone()),
+                    None => {
+                        eprintln!("error: --system expects a string");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                eprintln!("error: unknown option {other}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let ctx = match MetalContext::new() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runner = match GgufRunner::load(&ctx, model_path, max_ctx) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error loading {model_path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    eprintln!(
+        "roton {} chat — {} ({}L × d={}, heads={}/{}, hd={}). Type /exit or /clear.",
+        env!("CARGO_PKG_VERSION"),
+        model_path,
+        runner.cfg.num_layers,
+        runner.cfg.hidden_size,
+        runner.cfg.num_heads,
+        runner.cfg.num_kv_heads,
+        runner.cfg.head_dim()
+    );
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut history: Vec<(String, String)> = Vec::new();
+    let mut turn = 0u64;
+
+    loop {
+        let _ = write!(
+            stdout,
+            "
+> "
+        );
+        let _ = stdout.flush();
+        let mut line = String::new();
+        match stdin.lock().read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("input error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        let user_msg = line.trim();
+        if user_msg.is_empty() {
+            continue;
+        }
+        if matches!(user_msg, "/exit" | "/quit") {
+            break;
+        }
+        if user_msg == "/clear" {
+            history.clear();
+            eprintln!("[roton] conversation cleared");
+            continue;
+        }
+
+        let prompt =
+            runner
+                .tokenizer
+                .format_chat_prompt(system_prompt.as_deref(), &history, user_msg);
+        let mut reply = String::new();
+        let mut turn_sampler = sampler;
+        turn_sampler.seed = sampler.seed.wrapping_add(turn);
+        turn += 1;
+
+        match runner.generate_with_options(
+            &ctx,
+            &prompt,
+            max_tokens,
+            prefill,
+            turn_sampler,
+            |piece| {
+                reply.push_str(piece);
+                let _ = write!(stdout, "{piece}");
+                let _ = stdout.flush();
+            },
+        ) {
+            Ok((_ids, stats)) => {
+                println!();
+                eprintln!(
+                    "[roton] prefill: {} tok ({:.1} tok/s) | decode: {} steps ({:.1} steps/s)",
+                    stats.prompt_tokens,
+                    stats.prefill_tok_s(),
+                    stats.decode_steps,
+                    stats.decode_tok_s()
+                );
+                history.push((user_msg.to_string(), reply));
+            }
+            Err(e) => {
+                eprintln!(
+                    "
+error: {e}"
+                );
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -424,6 +696,7 @@ fn main() -> ExitCode {
         Some("bench") => cmd_bench(&args[1..]),
         Some("inspect") if args.len() == 2 => cmd_inspect(&args[1]),
         Some("run") => cmd_run(&args[1..]),
+        Some("chat") => cmd_chat(&args[1..]),
         _ => {
             print_usage();
             ExitCode::from(2)

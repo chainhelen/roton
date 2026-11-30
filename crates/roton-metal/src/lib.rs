@@ -352,6 +352,15 @@ mod ffi {
             n: u32,
             out: *mut RotonTimingResult,
         );
+        pub fn roton_op_add_bias_rows(
+            ctx: *mut RotonMetalCtx,
+            x: *mut RotonMetalBuf,
+            bias: *mut RotonMetalBuf,
+            bias_offset: usize,
+            total_n: u32,
+            bias_dim: u32,
+            out: *mut RotonTimingResult,
+        );
         pub fn roton_op_kv_write(
             ctx: *mut RotonMetalCtx,
             k_in: *mut RotonMetalBuf,
@@ -786,6 +795,29 @@ impl MetalContext {
         let mut timing = empty_timing();
         unsafe {
             ffi::roton_op_add_bias(self.raw, x.raw, bias.raw, bias_offset, n, &mut timing);
+        }
+        check_timing(&timing).map(|_| ())
+    }
+
+    pub fn add_bias_rows(
+        &self,
+        x: &mut MetalBuffer,
+        bias: &MetalBuffer,
+        bias_offset: usize,
+        total_n: u32,
+        bias_dim: u32,
+    ) -> Result<(), String> {
+        let mut timing = empty_timing();
+        unsafe {
+            ffi::roton_op_add_bias_rows(
+                self.raw,
+                x.raw,
+                bias.raw,
+                bias_offset,
+                total_n,
+                bias_dim,
+                &mut timing,
+            );
         }
         check_timing(&timing).map(|_| ())
     }

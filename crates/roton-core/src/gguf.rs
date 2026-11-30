@@ -360,6 +360,7 @@ pub struct TransformerConfig {
     pub num_layers: usize,
     pub num_heads: usize,
     pub num_kv_heads: usize,
+    pub head_dim: usize,
     pub intermediate_size: usize,
     pub rms_norm_eps: f32,
     pub rope_theta: f32,
@@ -395,6 +396,8 @@ impl GgufFile {
         let num_layers = get_u("block_count")?;
         let num_heads = get_u("attention.head_count")?;
         let num_kv_heads = get_u("attention.head_count_kv").unwrap_or(num_heads);
+        let head_dim = get_u("attention.key_length")
+            .unwrap_or_else(|| hidden_size.checked_div(num_heads).unwrap_or(0));
         let intermediate_size = get_u("feed_forward_length").unwrap_or(hidden_size * 4);
         let rms_norm_eps = get_f("attention.layer_norm_rms_epsilon").unwrap_or(1e-5);
         let rope_theta = get_f("rope.freq_base").unwrap_or(10000.0);
@@ -407,6 +410,7 @@ impl GgufFile {
             num_layers,
             num_heads,
             num_kv_heads,
+            head_dim,
             intermediate_size,
             rms_norm_eps,
             rope_theta,

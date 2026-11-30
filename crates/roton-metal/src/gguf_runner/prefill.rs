@@ -52,21 +52,24 @@ struct Scratch {
 impl Scratch {
     fn new(ctx: &MetalContext, cfg: DecodeModelConfig, rows: usize) -> Result<Self, String> {
         let d = cfg.hidden_size;
+        let q = cfg.q_dim();
         let f = cfg.intermediate_size;
         let kv = cfg.kv_dim();
+        let max_k = d.max(q).max(f);
+        let max_n = d.max(q).max(f);
         let elements = [
             (rows, d, 4),
             (rows, d, 4),
-            (rows, d, 4),
+            (rows, q, 4),
             (rows, kv, 4),
             (rows, kv, 4),
+            (rows, q, 4),
             (rows, d, 4),
-            (rows, d, 4),
             (rows, f, 4),
             (rows, f, 4),
             (rows, f, 4),
-            (rows, d.max(f), 2),
-            (d, d.max(f), 2),
+            (rows, max_k, 2),
+            (max_k, max_n, 2),
         ];
         let mut sizes = Vec::new();
         for (a, b, size) in elements {
@@ -131,6 +134,8 @@ impl GgufRunner {
         }
         let mut s = Scratch::new(ctx, cfg, options.batch_size.min(ids.len()))?;
         let d = cfg.hidden_size;
+        let q_dim = cfg.q_dim();
+        let hd = cfg.head_dim();
         let f = cfg.intermediate_size;
         let kv = cfg.kv_dim();
         for (chunk, tokens) in ids.chunks(options.batch_size).enumerate() {
@@ -164,9 +169,56 @@ impl GgufRunner {
                     let mut proj = |mat: MatrixRef, n, k, x: &MetalBuffer, y: &mut MetalBuffer| {
                         self.prefill_proj(ctx, backend, mat, [rows, n, k], x, y, &mut s.a, &mut s.w)
                     };
-                    proj(layer.wq, d, d, &s.norm, &mut s.q)?;
+                    proj(layer.wq, q_dim, d, &s.norm, &mut s.q)?;
                     proj(layer.wk, kv, d, &s.norm, &mut s.k)?;
                     proj(layer.wv, kv, d, &s.norm, &mut s.v)?;
+                    if let Some(off) = layer.q_bias_off {
+                        ctx.add_bias_rows(
+                            &mut s.q,
+                            &self.weights_buf,
+                            off,
+                            (rows * q_dim) as u32,
+                            q_dim as u32,
+                        )?;
+                    }
+                    if let Some(off) = layer.k_bias_off {
+                        ctx.add_bias_rows(
+                            &mut s.k,
+                            &self.weights_buf,
+                            off,
+                            (rows * kv) as u32,
+                            kv as u32,
+                        )?;
+                    }
+                    if let Some(off) = layer.v_bias_off {
+                        ctx.add_bias_rows(
+                            &mut s.v,
+                            &self.weights_buf,
+                            off,
+                            (rows * kv) as u32,
+                            kv as u32,
+                        )?;
+                    }
+                    if let Some(off) = layer.q_norm_off {
+                        ctx.rmsnorm_heads(
+                            &mut s.q,
+                            &self.weights_buf,
+                            off,
+                            (rows * cfg.num_heads) as u32,
+                            hd as u32,
+                            cfg.rms_norm_eps,
+                        )?;
+                    }
+                    if let Some(off) = layer.k_norm_off {
+                        ctx.rmsnorm_heads(
+                            &mut s.k,
+                            &self.weights_buf,
+                            off,
+                            (rows * cfg.num_kv_heads) as u32,
+                            hd as u32,
+                            cfg.rms_norm_eps,
+                        )?;
+                    }
                     let mut timing = empty_timing();
                     unsafe {
                         ffi::roton_op_prefill_attention(
@@ -188,7 +240,7 @@ impl GgufRunner {
                         );
                     }
                     check_timing(&timing)?;
-                    proj(layer.wo, d, d, &s.attn, &mut s.proj)?;
+                    proj(layer.wo, d, q_dim, &s.attn, &mut s.proj)?;
                     ctx.add_residual(&mut s.x, &s.proj, (rows * d) as u32)?;
                     ctx.rmsnorm_with_config(
                         &s.x,
@@ -318,6 +370,7 @@ mod tests {
             num_layers: 1,
             num_heads: 64,
             num_kv_heads: 8,
+            head_dim: 0,
             max_seq_len: 128,
             rms_norm_eps: 1e-5,
             rope_theta: 10000.0,

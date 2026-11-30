@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use roton_core::gguf::{MappedGguf, TransformerConfig};
 use roton_core::quant::{GgmlType, dequantize_row_to_f32};
+use roton_core::sampler::{Sampler, SamplerConfig};
 use roton_core::tokenizer::Tokenizer;
 
 use crate::transformer::{DecodeModelConfig, DecodeState};
@@ -23,6 +24,11 @@ struct LayerRefs {
     wq: MatrixRef,
     wk: MatrixRef,
     wv: MatrixRef,
+    q_bias_off: Option<usize>,
+    k_bias_off: Option<usize>,
+    v_bias_off: Option<usize>,
+    q_norm_off: Option<usize>,
+    k_norm_off: Option<usize>,
     wo: MatrixRef,
     ffn_norm_off: usize,
     w_gate: MatrixRef,
@@ -93,6 +99,22 @@ fn require_matrix(mapped: &MappedGguf, name: &str) -> Result<MatrixRef, String> 
     Ok(MatrixRef { offset, kind })
 }
 
+fn optional_f32_vec_offset(mapped: &MappedGguf, name: &str) -> Result<Option<usize>, String> {
+    let Some(t) = mapped.file.tensor(name) else {
+        return Ok(None);
+    };
+    if t.dtype != GgmlType::F32 {
+        return Err(format!(
+            "expected F32 1D tensor for {name}, found {}",
+            t.dtype
+        ));
+    }
+    let off = mapped
+        .tensor_file_offset(name)
+        .ok_or_else(|| format!("invalid file offset for tensor {name}"))?;
+    Ok(Some(off))
+}
+
 fn require_f32_norm_offset(mapped: &MappedGguf, name: &str) -> Result<usize, String> {
     let t = mapped
         .file
@@ -133,24 +155,25 @@ fn validate_tensor(mapped: &MappedGguf, name: &str, dims: &[u64]) -> Result<(), 
     Ok(())
 }
 
-fn validate_llama_config(tcfg: &TransformerConfig) -> Result<(), String> {
-    if tcfg.architecture != "llama" {
+fn validate_supported_config(tcfg: &TransformerConfig) -> Result<(), String> {
+    if !matches!(tcfg.architecture.as_str(), "llama" | "qwen2" | "qwen3") {
         return Err(format!(
-            "unsupported GGUF architecture '{}' (current minimal runner supports 'llama' / SmolLM2-135M-Instruct)",
+            "unsupported GGUF architecture '{}' (supported dense architectures: 'llama', 'qwen2', 'qwen3')",
             tcfg.architecture
         ));
     }
     if tcfg.expert_count.is_some() {
-        return Err("MoE GGUF models are not yet enabled in minimal GgufRunner".to_string());
+        return Err("MoE GGUF models are not yet enabled in dense GgufRunner".to_string());
     }
     if tcfg.hidden_size == 0
         || tcfg.num_heads == 0
         || tcfg.num_kv_heads == 0
         || tcfg.num_layers == 0
         || tcfg.intermediate_size == 0
-        || !tcfg.hidden_size.is_multiple_of(tcfg.num_heads)
+        || tcfg.head_dim == 0
         || !tcfg.num_heads.is_multiple_of(tcfg.num_kv_heads)
-        || !(tcfg.hidden_size / tcfg.num_heads).is_multiple_of(2)
+        || !tcfg.head_dim.is_multiple_of(2)
+        || tcfg.head_dim > 256
     {
         return Err("invalid transformer head/hidden dimensions in GGUF metadata".to_string());
     }
@@ -168,7 +191,7 @@ impl GgufRunner {
             .file
             .transformer_config()
             .ok_or_else(|| "GGUF missing standard transformer metadata keys".to_string())?;
-        validate_llama_config(&tcfg)?;
+        validate_supported_config(&tcfg)?;
 
         let tokenizer = Tokenizer::from_gguf(&mapped.file)?;
 
@@ -214,6 +237,17 @@ impl GgufRunner {
                 wq: require_matrix(&mapped, &format!("blk.{i}.attn_q.weight"))?,
                 wk: require_matrix(&mapped, &format!("blk.{i}.attn_k.weight"))?,
                 wv: require_matrix(&mapped, &format!("blk.{i}.attn_v.weight"))?,
+                q_bias_off: optional_f32_vec_offset(&mapped, &format!("blk.{i}.attn_q.bias"))?,
+                k_bias_off: optional_f32_vec_offset(&mapped, &format!("blk.{i}.attn_k.bias"))?,
+                v_bias_off: optional_f32_vec_offset(&mapped, &format!("blk.{i}.attn_v.bias"))?,
+                q_norm_off: optional_f32_vec_offset(
+                    &mapped,
+                    &format!("blk.{i}.attn_q_norm.weight"),
+                )?,
+                k_norm_off: optional_f32_vec_offset(
+                    &mapped,
+                    &format!("blk.{i}.attn_k_norm.weight"),
+                )?,
                 wo: require_matrix(&mapped, &format!("blk.{i}.attn_output.weight"))?,
                 ffn_norm_off: require_f32_norm_offset(
                     &mapped,
@@ -226,7 +260,9 @@ impl GgufRunner {
         }
 
         let d = tcfg.hidden_size as u64;
-        let kv = (tcfg.num_kv_heads * (tcfg.hidden_size / tcfg.num_heads)) as u64;
+        let hd = tcfg.head_dim as u64;
+        let q_dim = (tcfg.num_heads * tcfg.head_dim) as u64;
+        let kv = (tcfg.num_kv_heads * tcfg.head_dim) as u64;
         let ffn = tcfg.intermediate_size as u64;
         validate_tensor(&mapped, "token_embd.weight", &[d, vocab_size as u64])?;
         validate_tensor(&mapped, "output_norm.weight", &[d])?;
@@ -235,10 +271,10 @@ impl GgufRunner {
         }
         for i in 0..tcfg.num_layers {
             for (suffix, dims) in [
-                ("attn_q.weight", vec![d, d]),
+                ("attn_q.weight", vec![d, q_dim]),
                 ("attn_k.weight", vec![d, kv]),
                 ("attn_v.weight", vec![d, kv]),
-                ("attn_output.weight", vec![d, d]),
+                ("attn_output.weight", vec![q_dim, d]),
                 ("ffn_gate.weight", vec![d, ffn]),
                 ("ffn_up.weight", vec![d, ffn]),
                 ("ffn_down.weight", vec![ffn, d]),
@@ -246,6 +282,18 @@ impl GgufRunner {
                 ("ffn_norm.weight", vec![d]),
             ] {
                 validate_tensor(&mapped, &format!("blk.{i}.{suffix}"), &dims)?;
+            }
+            for (suffix, dim) in [
+                ("attn_q.bias", q_dim),
+                ("attn_k.bias", kv),
+                ("attn_v.bias", kv),
+                ("attn_q_norm.weight", hd),
+                ("attn_k_norm.weight", hd),
+            ] {
+                let name = format!("blk.{i}.{suffix}");
+                if mapped.file.tensor(&name).is_some() {
+                    validate_tensor(&mapped, &name, &[dim])?;
+                }
             }
         }
 
@@ -263,6 +311,7 @@ impl GgufRunner {
             }
         }
 
+        let rope_neox = matches!(tcfg.architecture.as_str(), "qwen2" | "qwen3");
         let cfg = DecodeModelConfig {
             vocab_size,
             hidden_size: tcfg.hidden_size,
@@ -270,10 +319,11 @@ impl GgufRunner {
             num_layers: tcfg.num_layers,
             num_heads: tcfg.num_heads,
             num_kv_heads: tcfg.num_kv_heads,
+            head_dim: tcfg.head_dim,
             max_seq_len,
             rms_norm_eps: tcfg.rms_norm_eps,
             rope_theta: tcfg.rope_theta,
-            rope_neox: false, // Standard GGUF `llama` weights use interleaved RoPE pairs
+            rope_neox,
             swiglu_clamp: 0.0,
         };
 
@@ -323,6 +373,7 @@ impl GgufRunner {
         }
 
         let d = cfg.hidden_size;
+        let q_d = cfg.q_dim();
         let kv_d = cfg.kv_dim();
         let hd = cfg.head_dim();
         let ffn = cfg.intermediate_size;
@@ -354,9 +405,39 @@ impl GgufRunner {
                     },
                 )?;
 
-                self.dispatch_proj(ctx, layer.wq, d, d, &state.x_norm, &mut state.q)?;
+                self.dispatch_proj(ctx, layer.wq, q_d, d, &state.x_norm, &mut state.q)?;
                 self.dispatch_proj(ctx, layer.wk, kv_d, d, &state.x_norm, &mut state.k)?;
                 self.dispatch_proj(ctx, layer.wv, kv_d, d, &state.x_norm, &mut state.v)?;
+
+                if let Some(off) = layer.q_bias_off {
+                    ctx.add_bias(&mut state.q, &self.weights_buf, off, q_d as u32)?;
+                }
+                if let Some(off) = layer.k_bias_off {
+                    ctx.add_bias(&mut state.k, &self.weights_buf, off, kv_d as u32)?;
+                }
+                if let Some(off) = layer.v_bias_off {
+                    ctx.add_bias(&mut state.v, &self.weights_buf, off, kv_d as u32)?;
+                }
+                if let Some(off) = layer.q_norm_off {
+                    ctx.rmsnorm_heads(
+                        &mut state.q,
+                        &self.weights_buf,
+                        off,
+                        cfg.num_heads as u32,
+                        hd as u32,
+                        cfg.rms_norm_eps,
+                    )?;
+                }
+                if let Some(off) = layer.k_norm_off {
+                    ctx.rmsnorm_heads(
+                        &mut state.k,
+                        &self.weights_buf,
+                        off,
+                        cfg.num_kv_heads as u32,
+                        hd as u32,
+                        cfg.rms_norm_eps,
+                    )?;
+                }
 
                 ctx.rope(
                     &mut state.q,
@@ -398,7 +479,7 @@ impl GgufRunner {
                     },
                 )?;
 
-                self.dispatch_proj(ctx, layer.wo, d, d, &state.attn_out, &mut state.proj_out)?;
+                self.dispatch_proj(ctx, layer.wo, d, q_d, &state.attn_out, &mut state.proj_out)?;
                 ctx.add_residual(&mut state.x, &state.proj_out, d as u32)?;
 
                 ctx.rmsnorm_with_config(
@@ -523,6 +604,28 @@ impl GgufRunner {
         prompt: &str,
         max_tokens: usize,
         options: PrefillOptions,
+        on_piece: F,
+    ) -> Result<(Vec<u32>, GenerateStats), String>
+    where
+        F: FnMut(&str),
+    {
+        self.generate_with_options(
+            ctx,
+            prompt,
+            max_tokens,
+            options,
+            SamplerConfig::greedy(),
+            on_piece,
+        )
+    }
+
+    pub fn generate_with_options<F>(
+        &self,
+        ctx: &MetalContext,
+        prompt: &str,
+        max_tokens: usize,
+        options: PrefillOptions,
+        sampler_cfg: SamplerConfig,
         mut on_piece: F,
     ) -> Result<(Vec<u32>, GenerateStats), String>
     where
@@ -544,16 +647,17 @@ impl GgufRunner {
         }
 
         let mut state = DecodeState::new(ctx, self.cfg)?;
+        let mut sampler = Sampler::new(sampler_cfg);
 
         let t_prefill = Instant::now();
         let (mut next_tok, prefill_backend, prefill_scratch_bytes) = if options.batch_size > 1 {
-            let (next, backend, bytes) =
+            let (_greedy, backend, bytes) =
                 self.prefill_batched(ctx, &mut state, &prompt_ids, options)?;
-            (next, Some(backend), bytes)
+            let sampled = sampler.sample(state.logits.as_f32_slice());
+            (sampled, Some(backend), bytes)
         } else {
-            let mut next = 0;
             for (pos, &tok) in prompt_ids.iter().enumerate() {
-                next = self.forward_token_inner(
+                let _ = self.forward_token_inner(
                     ctx,
                     &mut state,
                     tok,
@@ -561,7 +665,8 @@ impl GgufRunner {
                     pos + 1 == prompt_ids.len(),
                 )?;
             }
-            (next, None, 0)
+            let sampled = sampler.sample(state.logits.as_f32_slice());
+            (sampled, None, 0)
         };
         let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
 
@@ -586,7 +691,8 @@ impl GgufRunner {
             }
             let pos = prompt_ids.len() + step;
             let step_start = Instant::now();
-            next_tok = self.forward_token(ctx, &mut state, next_tok, pos)?;
+            let _ = self.forward_token(ctx, &mut state, next_tok, pos)?;
+            next_tok = sampler.sample(state.logits.as_f32_slice());
             decode_ms += step_start.elapsed().as_secs_f64() * 1000.0;
             decode_steps += 1;
         }
@@ -1062,5 +1168,268 @@ mod tests {
         file.set_len(file.metadata().unwrap().len() - 1).unwrap();
         assert!(GgufRunner::load(&ctx, &path, 32).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn synthetic_qwen2_and_qwen3_sequential_and_batched_prefill_parity() {
+        let ctx = MetalContext::new().expect("MetalContext");
+
+        // Test 1: Qwen2 / Qwen2.5 (NeoX RoPE + Q/K/V biases)
+        // Test 2: Qwen3 (NeoX RoPE + explicit head_dim where q_dim > hidden_size + QK-Norm)
+        for &(arch, with_bias, with_qknorm, head_dim) in &[
+            ("qwen2", true, false, 32usize),
+            ("qwen3", false, true, 64usize),
+        ] {
+            let vocab_size = 32usize;
+            let hidden = 96usize;
+            let num_heads = 3usize;
+            let num_kv_heads = 1usize;
+            let q_dim = num_heads * head_dim; // 96 for qwen2, 192 (> hidden!) for qwen3
+            let kv_dim = num_kv_heads * head_dim;
+            let ffn = 128usize;
+            let eps = 1e-6f32;
+            let theta = 1_000_000.0f32;
+
+            let mut vocab: Vec<String> = (0..vocab_size).map(|i| format!("t{i}")).collect();
+            vocab[0] = "<|im_end|>".to_string();
+            vocab[1] = "a".to_string();
+            vocab[2] = "b".to_string();
+            vocab[3] = "c".to_string();
+            vocab[4] = "d".to_string();
+
+            let emb_q8 = quantize_q8_0(&det_vec(vocab_size * hidden, 21, 0.04));
+            let attn_norm: Vec<f32> = det_vec(hidden, 22, 0.01)
+                .into_iter()
+                .map(|v| 1.0 + v)
+                .collect();
+            let wq = quantize_q4_0(&det_vec(q_dim * hidden, 23, 0.03));
+            let wk = quantize_q4_0(&det_vec(kv_dim * hidden, 24, 0.03));
+            let wv = quantize_q4_0(&det_vec(kv_dim * hidden, 25, 0.03));
+            let wo = quantize_q4_0(&det_vec(hidden * q_dim, 26, 0.03));
+            let ffn_norm: Vec<f32> = det_vec(hidden, 27, 0.01)
+                .into_iter()
+                .map(|v| 1.0 + v)
+                .collect();
+            let wg = quantize_q4_0(&det_vec(ffn * hidden, 28, 0.03));
+            let wu = quantize_q4_0(&det_vec(ffn * hidden, 29, 0.03));
+            let wd = quantize_q4_0(&det_vec(hidden * ffn, 30, 0.03));
+            let out_norm = vec![1.0f32; hidden];
+
+            let mut tensor_specs: Vec<(&str, Vec<u64>, GgmlType, Vec<u8>)> = vec![
+                (
+                    "token_embd.weight",
+                    vec![hidden as u64, vocab_size as u64],
+                    GgmlType::Q8_0,
+                    emb_q8,
+                ),
+                (
+                    "blk.0.attn_norm.weight",
+                    vec![hidden as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&attn_norm),
+                ),
+                (
+                    "blk.0.attn_q.weight",
+                    vec![hidden as u64, q_dim as u64],
+                    GgmlType::Q4_0,
+                    wq,
+                ),
+                (
+                    "blk.0.attn_k.weight",
+                    vec![hidden as u64, kv_dim as u64],
+                    GgmlType::Q4_0,
+                    wk,
+                ),
+                (
+                    "blk.0.attn_v.weight",
+                    vec![hidden as u64, kv_dim as u64],
+                    GgmlType::Q4_0,
+                    wv,
+                ),
+                (
+                    "blk.0.attn_output.weight",
+                    vec![q_dim as u64, hidden as u64],
+                    GgmlType::Q4_0,
+                    wo,
+                ),
+                (
+                    "blk.0.ffn_norm.weight",
+                    vec![hidden as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&ffn_norm),
+                ),
+                (
+                    "blk.0.ffn_gate.weight",
+                    vec![hidden as u64, ffn as u64],
+                    GgmlType::Q4_0,
+                    wg,
+                ),
+                (
+                    "blk.0.ffn_up.weight",
+                    vec![hidden as u64, ffn as u64],
+                    GgmlType::Q4_0,
+                    wu,
+                ),
+                (
+                    "blk.0.ffn_down.weight",
+                    vec![ffn as u64, hidden as u64],
+                    GgmlType::Q4_0,
+                    wd,
+                ),
+                (
+                    "output_norm.weight",
+                    vec![hidden as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&out_norm),
+                ),
+            ];
+            if with_bias {
+                let bq = det_vec(q_dim, 31, 0.05);
+                let bk = det_vec(kv_dim, 32, 0.05);
+                let bv = det_vec(kv_dim, 33, 0.05);
+                tensor_specs.push((
+                    "blk.0.attn_q.bias",
+                    vec![q_dim as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&bq),
+                ));
+                tensor_specs.push((
+                    "blk.0.attn_k.bias",
+                    vec![kv_dim as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&bk),
+                ));
+                tensor_specs.push((
+                    "blk.0.attn_v.bias",
+                    vec![kv_dim as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&bv),
+                ));
+            }
+            if with_qknorm {
+                let qn: Vec<f32> = det_vec(head_dim, 34, 0.02)
+                    .into_iter()
+                    .map(|v| 1.0 + v)
+                    .collect();
+                let kn: Vec<f32> = det_vec(head_dim, 35, 0.02)
+                    .into_iter()
+                    .map(|v| 1.0 + v)
+                    .collect();
+                tensor_specs.push((
+                    "blk.0.attn_q_norm.weight",
+                    vec![head_dim as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&qn),
+                ));
+                tensor_specs.push((
+                    "blk.0.attn_k_norm.weight",
+                    vec![head_dim as u64],
+                    GgmlType::F32,
+                    f32_to_le_bytes(&kn),
+                ));
+            }
+
+            let mut buf = Vec::new();
+            buf.extend_from_slice(b"GGUF");
+            buf.extend_from_slice(&3u32.to_le_bytes());
+            buf.extend_from_slice(&(tensor_specs.len() as u64).to_le_bytes());
+            buf.extend_from_slice(&14u64.to_le_bytes());
+
+            push_kv_str(&mut buf, "general.architecture", arch);
+            push_kv_u32(&mut buf, &format!("{arch}.embedding_length"), hidden as u32);
+            push_kv_u32(&mut buf, &format!("{arch}.block_count"), 1);
+            push_kv_u32(
+                &mut buf,
+                &format!("{arch}.attention.head_count"),
+                num_heads as u32,
+            );
+            push_kv_u32(
+                &mut buf,
+                &format!("{arch}.attention.head_count_kv"),
+                num_kv_heads as u32,
+            );
+            push_kv_u32(
+                &mut buf,
+                &format!("{arch}.attention.key_length"),
+                head_dim as u32,
+            );
+            push_kv_u32(&mut buf, &format!("{arch}.feed_forward_length"), ffn as u32);
+            push_kv_f32(
+                &mut buf,
+                &format!("{arch}.attention.layer_norm_rms_epsilon"),
+                eps,
+            );
+            push_kv_f32(&mut buf, &format!("{arch}.rope.freq_base"), theta);
+            push_kv_str(&mut buf, "tokenizer.ggml.model", "gpt2");
+            push_kv_str_array(&mut buf, "tokenizer.ggml.tokens", &vocab);
+            push_kv_str_array(&mut buf, "tokenizer.ggml.merges", &[]);
+            push_kv_u32(&mut buf, "tokenizer.ggml.eos_token_id", 0);
+            push_kv_bool(&mut buf, "tokenizer.ggml.add_bos_token", false);
+
+            let mut data = Vec::new();
+            for (name, dims, dtype, payload) in &tensor_specs {
+                let off = data.len() as u64;
+                push_str(&mut buf, name);
+                buf.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+                for &d in dims {
+                    buf.extend_from_slice(&d.to_le_bytes());
+                }
+                buf.extend_from_slice(&dtype.to_u32().to_le_bytes());
+                buf.extend_from_slice(&off.to_le_bytes());
+                data.extend_from_slice(payload);
+                let pad = (32 - (data.len() % 32)) % 32;
+                data.resize(data.len() + pad, 0);
+            }
+            let hdr_pad = (32 - (buf.len() % 32)) % 32;
+            buf.resize(buf.len() + hdr_pad, 0);
+            buf.extend_from_slice(&data);
+
+            let path =
+                std::env::temp_dir().join(format!("roton_{arch}_test_{}.gguf", std::process::id()));
+            {
+                let mut f = std::fs::File::create(&path).unwrap();
+                f.write_all(&buf).unwrap();
+            }
+
+            let runner = GgufRunner::load(&ctx, &path, 32).expect("load synthetic qwen GGUF");
+            assert!(runner.cfg.rope_neox);
+            assert_eq!(runner.cfg.head_dim(), head_dim);
+            assert_eq!(runner.cfg.q_dim(), q_dim);
+
+            let (seq_ids, _) = runner
+                .generate_greedy_with_prefill(
+                    &ctx,
+                    "abcd",
+                    4,
+                    PrefillOptions {
+                        batch_size: 1,
+                        backend: None,
+                    },
+                    |_| {},
+                )
+                .unwrap();
+
+            let (batched_ids, stats) = runner
+                .generate_greedy_with_prefill(
+                    &ctx,
+                    "abcd",
+                    4,
+                    PrefillOptions {
+                        batch_size: 4,
+                        backend: None,
+                    },
+                    |_| {},
+                )
+                .unwrap();
+
+            assert_eq!(
+                seq_ids, batched_ids,
+                "{arch}: batched prefill diverged from sequential"
+            );
+            assert!(stats.prefill_backend.is_some());
+
+            drop(runner);
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }

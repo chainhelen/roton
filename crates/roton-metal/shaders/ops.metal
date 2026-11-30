@@ -699,3 +699,22 @@ kernel void prefill_cast_f16(
 ) {
     if (gid < n) out[gid] = half(x[gid]);
 }
+
+// ---------------------------------------------------------------------------
+// Broadcast row bias in-place for batched prefill: x[gid] += bias[gid % bias_dim]
+// ---------------------------------------------------------------------------
+struct BiasRowsParams {
+    uint total_n;
+    uint bias_dim;
+};
+
+kernel void add_bias_rows_f32(
+    device float* x [[buffer(0)]],
+    device const float* bias [[buffer(1)]],
+    constant BiasRowsParams& p [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid < p.total_n) {
+        x[gid] += bias[gid % p.bias_dim];
+    }
+}

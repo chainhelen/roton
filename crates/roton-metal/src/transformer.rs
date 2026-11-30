@@ -9,6 +9,8 @@ pub struct DecodeModelConfig {
     pub num_layers: usize,
     pub num_heads: usize,
     pub num_kv_heads: usize,
+    /// Optional explicit head dimension (0 defaults to `hidden_size / num_heads`; required for Qwen3).
+    pub head_dim: usize,
     pub max_seq_len: usize,
     pub rms_norm_eps: f32,
     pub rope_theta: f32,
@@ -18,7 +20,15 @@ pub struct DecodeModelConfig {
 
 impl DecodeModelConfig {
     pub fn head_dim(&self) -> usize {
-        self.hidden_size / self.num_heads
+        if self.head_dim > 0 {
+            self.head_dim
+        } else {
+            self.hidden_size / self.num_heads
+        }
+    }
+
+    pub fn q_dim(&self) -> usize {
+        self.num_heads * self.head_dim()
     }
 
     pub fn kv_dim(&self) -> usize {
@@ -79,10 +89,10 @@ impl DecodeState {
             v_caches,
             x: ctx.alloc_buffer(cfg.hidden_size * 4)?,
             x_norm: ctx.alloc_buffer(cfg.hidden_size * 4)?,
-            q: ctx.alloc_buffer(cfg.hidden_size * 4)?,
+            q: ctx.alloc_buffer(cfg.q_dim() * 4)?,
             k: ctx.alloc_buffer(cfg.kv_dim() * 4)?,
             v: ctx.alloc_buffer(cfg.kv_dim() * 4)?,
-            attn_out: ctx.alloc_buffer(cfg.hidden_size * 4)?,
+            attn_out: ctx.alloc_buffer(cfg.q_dim() * 4)?,
             proj_out: ctx.alloc_buffer(cfg.hidden_size * 4)?,
             gate: ctx.alloc_buffer(cfg.intermediate_size * 4)?,
             up: ctx.alloc_buffer(cfg.intermediate_size * 4)?,
@@ -341,6 +351,7 @@ mod tests {
             num_layers: 2,
             num_heads: 4,
             num_kv_heads: 2,
+            head_dim: 0,
             max_seq_len: 16,
             rms_norm_eps: 1e-5,
             rope_theta: 10000.0,

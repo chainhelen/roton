@@ -16,7 +16,9 @@
 
 `roton` is an experimental **Rust and Metal local LLM inference engine for Apple Silicon Macs**. It memory-maps GGUF weights into Metal buffers and ships as a prebuilt macOS arm64 binary, needing no Cargo, Rust, Python, Xcode, or dependencies beyond macOS system libraries.
 
-v0.3.0 adds **chunked prompt prefill through Metal 3 or Metal 4 / MPP** to the dense llama GGUF runner. Enable it with `--prefill-batch 64`; sequential prefill remains the default. SmolLM2-135M-Instruct has been tested in Q8_0, Q4_K_M, Q5_K_M and Q5_K_S. Greedy decoding uses the existing packed-weight GEMV path.
+v0.4.0 adds **dense Qwen2 / Qwen2.5 and Qwen3 GGUF support** (NeoX RoPE, Q/K/V biases, explicit `head_dim` where `q_dim != hidden_size`, and per-head QK-Norm across both decode and chunked Metal 3 / MPP prefill), **temperature + top-p sampling** (`--temp`, `--top-p`, `--seed`), **ChatML / Llama-3 special-token formatting** (`--chat`), and an **interactive `roton chat` terminal REPL**.
+
+Tested end-to-end on real GGUF checkpoints: **SmolLM2-135M-Instruct** (`Q8_0`, `Q4_K_M`, `Q5_K_M`, `Q5_K_S`), **Qwen2.5-0.5B-Instruct** (`Q4_K_M`), and **Qwen3-0.6B** (`Q4_K_M`). Enable chunked prompt prefill with `--prefill-batch 64`; sequential prefill remains the default for `roton run` (`roton chat` defaults to batch 64).
 
 The first stage focuses on a single Mac. **Version 2 is planned to connect multiple Macs over Thunderbolt**, combining their memory to run larger models. MoE expert profiling and pruning are research directions, not shipped capabilities.
 
@@ -25,6 +27,17 @@ The first stage focuses on a single Mac. **Version 2 is planned to connect multi
 > Timing note: current CLI decode throughput counts forward steps after prefill (including a stop-token prediction) and excludes streaming output time. The first output token is predicted during prefill.
 
 ## Measured Performance (Apple M5 Pro · Apple10 · macOS 26)
+
+### Qwen2.5 & Qwen3 end-to-end smoke measurements (`v0.4.0`)
+
+Apple M5 Pro (48 GiB, macOS 26), zero-copy `mmap` → Metal, `--chat` with ChatML special tokens, greedy decoding (`--temp 0`):
+
+| Model (`Q4_K_M`) | Prompt | Prefill Path | Prefill | Decode | Notes |
+|---|---:|---|---:|---:|---|
+| **Qwen2.5-0.5B-Instruct** (`qwen2`, 24L, Q/K/V bias) | 18 tok | Sequential GEMV | 288.82 ms (62.3 tok/s) | 194.8 steps/s | Identical 26-tok reply across all 3 paths |
+| **Qwen2.5-0.5B-Instruct** (`qwen2`) | 18 tok | Metal 3 batch 64 | 91.93 ms (195.8 tok/s) | 194.0 steps/s | 3.14× prefill vs sequential |
+| **Qwen2.5-0.5B-Instruct** (`qwen2`) | 18 tok | **Metal 4 MPP batch 64** | **69.78 ms (258.0 tok/s)** | **199.1 steps/s** | **4.14× vs sequential, 1.32× vs Metal 3** |
+| **Qwen3-0.6B** (`qwen3`, 28L, `q_dim=2048`, QK-Norm) | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms (266.8 tok/s)** | **101.1 steps/s** | Native `<think>` output verified |
 
 ### Model prefill: sequential vs Metal 3 vs MPP (`v0.3.0`)
 
@@ -61,8 +74,8 @@ Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode requir
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.4.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.4.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # Continue only if the checksum passes
 tar -xzf roton-macos-arm64.tar.gz
@@ -81,6 +94,12 @@ curl -fL -o SmolLM2-135M-Instruct-Q8_0.gguf \
   https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
 roton run SmolLM2-135M-Instruct-Q8_0.gguf \
   "The capital of France is" --max-tokens 64 --max-ctx 256
+
+# Or chat interactively with Qwen3-0.6B / Qwen2.5-0.5B-Instruct:
+curl -fL -o Qwen3-0.6B-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf
+roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64
+
 roton bench 2048 2048 2048
 ```
 
@@ -95,16 +114,16 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## Current Support Scope & Limitations (`v0.3.0`)
+## Current Support Scope & Limitations (`v0.4.0`)
 
 - **Verified end-to-end today (`roton run`):**
-  - Standard dense `llama` GGUF models with tied or untied `output.weight`, verified on **`SmolLM2-135M-Instruct-Q8_0.gguf`** (`bartowski/SmolLM2-135M-Instruct-GGUF`, 138 MB).
+  - Dense **`llama`**, **`qwen2` (Qwen2.5)**, and **`qwen3`** GGUF models (tied or untied `output.weight`, Q/K/V biases, explicit `head_dim` / `q_dim`, per-head QK-Norm), verified on **`SmolLM2-135M-Instruct`** (`Q8_0`/`Q4_K_M`/`Q5_K_M`/`Q5_K_S`), **`Qwen2.5-0.5B-Instruct-Q4_K_M`**, and **`Qwen3-0.6B-Q4_K_M`**.
   - Supported matrix tensor types: `Q8_0`, `Q4_0`, `Q4_K`, `Q5_0`, `Q5_1`, `Q5_K`, `Q6_K`, `F16`, `F32` (with `F32` RMSNorm weights).
   - Zero-copy `mmap` → Metal `newBufferWithBytesNoCopy`, built-in GGUF BPE / SentencePiece tokenizer, and single-command-buffer per-token GPU execution.
 - **Current limitations:**
-  - **Greedy decoding only** (temperature / top-p sampling not yet wired into `roton run`).
+  - **Multi-turn `roton chat` re-prefills conversation history** per turn (persistent KV prefix reuse across turns is planned).
   - **Sequential prefill by default**; chunked FP16 prefill is opt-in and can change numerical rounding and generated tokens.
-  - **Qwen, MoE (`Qwen3.6` / `LFM2.5`), and GLM-5.x** native runners and OpenAI/Anthropic HTTP serving are planned milestones (not yet implemented in `roton run`).
+  - **MoE (`Qwen3.6` / `LFM2.5`), GLM-5.x** native runners, and OpenAI/Anthropic HTTP serving are planned milestones (not yet implemented in `roton run`).
 
 ## Chunked prompt prefill
 
@@ -147,7 +166,7 @@ roton startup probe (MTLDevice + NSProcessInfo)
 crates/
 ├── roton-core/      # GGUF v2/v3 zero-copy mmap loader, BPE/SentencePiece tokenizer, quant layouts, memory planner
 ├── roton-metal/     # Persistent Metal 3 & Metal 4/MPP engine, GPU kernels, GgufRunner
-└── roton-cli/       # Single-binary `roton` CLI (`info`, `plan`, `bench`, `inspect`, `run`)
+└── roton-cli/       # Single-binary `roton` CLI (`info`, `plan`, `bench`, `inspect`, `run`, `chat`)
 ```
 
 Planned crates as milestones land:

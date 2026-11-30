@@ -27,6 +27,7 @@ struct RopeParams { uint32_t head_dim; uint32_t pos; float theta; uint32_t n_hea
 struct SwiGluParams { uint32_t n; float clamp_limit; };
 struct GemvParams { uint32_t out_dim; uint32_t in_dim; };
 struct AttnDecodeParams { uint32_t n_heads; uint32_t n_kv_heads; uint32_t head_dim; uint32_t seq_len; float scale; };
+struct BiasRowsParams { uint32_t total_n; uint32_t bias_dim; };
 struct KvWriteParams { uint32_t kv_dim; uint32_t pos; uint32_t rows; };
 struct PrefillPackParams { uint32_t kind; uint32_t N; uint32_t K; };
 
@@ -60,6 +61,7 @@ struct RotonMetalCtx {
     id<MTLComputePipelineState> pso_swiglu;
     id<MTLComputePipelineState> pso_add_residual;
     id<MTLComputePipelineState> pso_add_bias;
+    id<MTLComputePipelineState> pso_add_bias_rows;
     id<MTLComputePipelineState> pso_kv_write;
     id<MTLComputePipelineState> pso_q8_0_gemv;
     id<MTLComputePipelineState> pso_q4_0_gemv;
@@ -175,6 +177,7 @@ extern "C" RotonMetalCtx* roton_ctx_create(
         ctx->pso_swiglu = make_pso(dev, lib_ops, @"swiglu_f32", err_out, err_cap);
         ctx->pso_add_residual = make_pso(dev, lib_ops, @"add_residual_f32", err_out, err_cap);
         ctx->pso_add_bias = make_pso(dev, lib_ops, @"add_bias_f32", err_out, err_cap);
+        ctx->pso_add_bias_rows = make_pso(dev, lib_ops, @"add_bias_rows_f32", err_out, err_cap);
         ctx->pso_kv_write = make_pso(dev, lib_ops, @"kv_cache_write_f32", err_out, err_cap);
         ctx->pso_q8_0_gemv = make_pso(dev, lib_ops, @"q8_0_gemv_f32", err_out, err_cap);
         ctx->pso_q4_0_gemv = make_pso(dev, lib_ops, @"q4_0_gemv_f32", err_out, err_cap);
@@ -188,7 +191,7 @@ extern "C" RotonMetalCtx* roton_ctx_create(
         ctx->pso_gqa_decode = make_pso(dev, lib_ops, @"gqa_attention_decode_f32", err_out, err_cap);
 
         if (!ctx->pso_prefill_pack || !ctx->pso_prefill_cast || !ctx->pso_gemm_m3 || !ctx->pso_rmsnorm || !ctx->pso_rmsnorm_heads || !ctx->pso_rope ||
-            !ctx->pso_swiglu || !ctx->pso_add_residual || !ctx->pso_add_bias || !ctx->pso_kv_write ||
+            !ctx->pso_swiglu || !ctx->pso_add_residual || !ctx->pso_add_bias || !ctx->pso_add_bias_rows || !ctx->pso_kv_write ||
             !ctx->pso_q8_0_gemv || !ctx->pso_q4_0_gemv || !ctx->pso_q4_k_gemv || !ctx->pso_q6_k_gemv ||
             !ctx->pso_q5_1_gemv || !ctx->pso_q5_0_gemv || !ctx->pso_q5_k_gemv ||
             !ctx->pso_f16_gemv || !ctx->pso_f32_gemv || !ctx->pso_gqa_decode) {
@@ -521,6 +524,30 @@ extern "C" void roton_op_add_bias(
             [enc setBuffer:x->buf offset:0 atIndex:0];
             [enc setBuffer:bias->buf offset:bias_offset atIndex:1];
             [enc setBytes:&n length:sizeof(n) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake(tg, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        }, out);
+    }
+}
+
+
+extern "C" void roton_op_add_bias_rows(
+    RotonMetalCtx* ctx,
+    RotonMetalBuf* x,
+    RotonMetalBuf* bias,
+    size_t bias_offset,
+    uint32_t total_n,
+    uint32_t bias_dim,
+    RotonTimingResult* out
+) {
+    @autoreleasepool {
+        BiasRowsParams p{total_n, bias_dim};
+        uint32_t tg = (total_n + 255) / 256;
+        dispatch_or_batch(ctx, 0, 1, ^(id<MTLComputeCommandEncoder> enc) {
+            [enc setComputePipelineState:ctx->pso_add_bias_rows];
+            [enc setBuffer:x->buf offset:0 atIndex:0];
+            [enc setBuffer:bias->buf offset:bias_offset atIndex:1];
+            [enc setBytes:&p length:sizeof(p) atIndex:2];
             [enc dispatchThreadgroups:MTLSizeMake(tg, 1, 1)
                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         }, out);

@@ -26,7 +26,19 @@ v0.3.0 将 **Metal 3 / Metal 4 MPP 分块 Prefill** 接入了真实的稠密 lla
 
 ## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
 
-### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（`v0.3.0`）
+### Qwen2.5 与 Qwen3 端到端实测（`v0.4.0`）
+
+Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（ChatML 特殊控制符）+ 贪心解码（`--temp 0`）：
+
+| 模型（`Q4_K_M`） | Prompt | Prefill 路径 | Prefill 耗时 / 速度 | Decode 速度 | 说明 |
+|---|---:|---|---:|---:|---|
+| **Qwen2.5-0.5B-Instruct**（`qwen2`，24 层，Q/K/V 偏置） | 18 tok | 串行 GEMV | 288.82 ms（62.3 tok/s） | 194.8 steps/s | 三种路径 26-tok 输出完全一致 |
+| **Qwen2.5-0.5B-Instruct**（`qwen2`） | 18 tok | Metal 3 batch 64 | 91.93 ms（195.8 tok/s） | 194.0 steps/s | Prefill 较串行快 3.14× |
+| **Qwen2.5-0.5B-Instruct**（`qwen2`） | 18 tok | **Metal 4 MPP batch 64** | **69.78 ms（258.0 tok/s）** | **199.1 steps/s** | **较串行快 4.14×，较 Metal 3 快 1.32×** |
+| **Qwen3-0.6B**（`qwen3`，28 层，`q_dim=2048`，QK-Norm） | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms（266.8 tok/s）** | **101.1 steps/s** | 原生 `<think>` 推理输出通过 |
+
+
+### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（`v0.4.0`）
 
 同一份 SmolLM2-135M-Instruct **Q5_K_S**，Apple M5 Pro、48 GiB、macOS 26。每种配置先预热一次，再取 5 次测量的中位数，分块大小为 64。计时包含权重展开和最终 logits 计算，不含进程启动与模型加载。
 
@@ -61,8 +73,8 @@ Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xco
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.3.0/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.4.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.4.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # 仅在校验通过后继续
 tar -xzf roton-macos-arm64.tar.gz
@@ -95,7 +107,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## 当前支持范围与限制（`v0.3.0`）
+## 当前支持范围与限制（`v0.4.0`）
 
 - **已验证可端到端运行（`roton run`）**：
   - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
@@ -147,7 +159,7 @@ roton 启动探测 (MTLDevice + NSProcessInfo)
 crates/
 ├── roton-core/      # GGUF v2/v3 零拷贝 mmap 加载、BPE/SentencePiece 分词器、量化布局与内存规划
 ├── roton-metal/     # 持久化 Metal 3 & Metal 4/MPP 引擎、GPU 算子与 GgufRunner
-└── roton-cli/       # 单二进制 `roton` CLI（`info`、`plan`、`bench`、`inspect`、`run`）
+└── roton-cli/       # 单二进制 `roton` CLI（`info`、`plan`、`bench`、`inspect`、`run`、`chat`）
 ```
 
 完整系统设计请查看 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**，分阶段开发里程碑请查看 **[docs/ROADMAP.md](docs/ROADMAP.md)**。

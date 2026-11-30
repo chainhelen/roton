@@ -184,8 +184,160 @@ impl Tokenizer {
         ids
     }
 
+    pub fn format_chat_prompt(
+        &self,
+        system: Option<&str>,
+        history: &[(String, String)],
+        user_msg: &str,
+    ) -> String {
+        if self.token_to_id.contains_key("<|im_start|>")
+            && self.token_to_id.contains_key("<|im_end|>")
+        {
+            let mut out = String::new();
+            if let Some(sys) = system
+                && !sys.is_empty()
+            {
+                out.push_str(
+                    "<|im_start|>system
+",
+                );
+                out.push_str(sys);
+                out.push_str(
+                    "<|im_end|>
+",
+                );
+            }
+            for (u, a) in history {
+                out.push_str(
+                    "<|im_start|>user
+",
+                );
+                out.push_str(u);
+                out.push_str(
+                    "<|im_end|>
+<|im_start|>assistant
+",
+                );
+                out.push_str(a);
+                out.push_str(
+                    "<|im_end|>
+",
+                );
+            }
+            out.push_str(
+                "<|im_start|>user
+",
+            );
+            out.push_str(user_msg);
+            out.push_str(
+                "<|im_end|>
+<|im_start|>assistant
+",
+            );
+            return out;
+        }
+        if self.token_to_id.contains_key("<|start_header_id|>")
+            && self.token_to_id.contains_key("<|eot_id|>")
+        {
+            let mut out = String::new();
+            if let Some(sys) = system
+                && !sys.is_empty()
+            {
+                out.push_str(
+                    "<|start_header_id|>system<|end_header_id|>
+
+",
+                );
+                out.push_str(sys);
+                out.push_str("<|eot_id|>");
+            }
+            for (u, a) in history {
+                out.push_str(
+                    "<|start_header_id|>user<|end_header_id|>
+
+",
+                );
+                out.push_str(u);
+                out.push_str(
+                    "<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+
+",
+                );
+                out.push_str(a);
+                out.push_str("<|eot_id|>");
+            }
+            out.push_str(
+                "<|start_header_id|>user<|end_header_id|>
+
+",
+            );
+            out.push_str(user_msg);
+            out.push_str(
+                "<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+
+",
+            );
+            return out;
+        }
+        user_msg.to_string()
+    }
+
     fn encode_byte_bpe(&self, text: &str, out: &mut Vec<u32>) {
-        // Split around common special tokens if present verbatim in vocab, otherwise run BPE on word chunks.
+        const SPECIALS: &[&str] = &[
+            "<|im_start|>",
+            "<|im_end|>",
+            "<|endoftext|>",
+            "<|begin_of_text|>",
+            "<|end_of_text|>",
+            "<|start_header_id|>",
+            "<|end_header_id|>",
+            "<|eot_id|>",
+            "<think>",
+            "</think>",
+        ];
+        let active: Vec<(&str, u32)> = SPECIALS
+            .iter()
+            .filter_map(|&tok| self.token_to_id.get(tok).map(|&id| (tok, id)))
+            .collect();
+
+        if active.is_empty() {
+            self.encode_byte_bpe_plain(text, out);
+            return;
+        }
+
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut next_match: Option<(usize, &str, u32)> = None;
+            for &(tok, id) in &active {
+                if let Some(idx) = rest.find(tok) {
+                    let better = match next_match {
+                        None => true,
+                        Some((best_idx, best_tok, _)) => {
+                            idx < best_idx || (idx == best_idx && tok.len() > best_tok.len())
+                        }
+                    };
+                    if better {
+                        next_match = Some((idx, tok, id));
+                    }
+                }
+            }
+            match next_match {
+                Some((idx, tok, id)) => {
+                    if idx > 0 {
+                        self.encode_byte_bpe_plain(&rest[..idx], out);
+                    }
+                    out.push(id);
+                    rest = &rest[idx + tok.len()..];
+                }
+                None => {
+                    self.encode_byte_bpe_plain(rest, out);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn encode_byte_bpe_plain(&self, text: &str, out: &mut Vec<u32>) {
         let chunks = pretokenize_words(text);
         for chunk in chunks {
             let mut symbols: Vec<String> = chunk
@@ -357,5 +509,21 @@ mod tests {
         let ids = tok.encode("hello 世界!", false);
         assert_eq!(tok.decode(&ids), "hello 世界!");
         assert_eq!(ids[0], tok.token_id("hello").unwrap());
+    }
+
+    #[test]
+    fn byte_bpe_preserves_chatml_special_tokens() {
+        let (b2c, _) = build_gpt2_byte_maps();
+        let mut vocab: Vec<String> = (0u8..=255u8).map(|b| b2c[b as usize].to_string()).collect();
+        vocab.push("<|im_start|>".to_string());
+        vocab.push("<|im_end|>".to_string());
+        let im_start = 256u32;
+        let im_end = 257u32;
+        let tok = Tokenizer::new_byte_bpe(vocab, &[], im_end);
+        let prompt = tok.format_chat_prompt(None, &[], "hi");
+        let ids = tok.encode(&prompt, false);
+        assert_eq!(ids[0], im_start);
+        assert!(ids.contains(&im_end));
+        assert_eq!(ids.iter().filter(|&&id| id == im_start).count(), 2);
     }
 }
