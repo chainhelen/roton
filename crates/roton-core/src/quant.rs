@@ -368,6 +368,54 @@ pub fn q4_0_gemv_cpu(w_q4: &[u8], x: &[f32], out_dim: usize, in_dim: usize) -> V
 pub const Q4_K_BLOCK_SIZE: usize = 256;
 pub const Q4_K_BLOCK_BYTES: usize = 144;
 
+/// GGML Q5_0: d:f16, high bits[4], low nibbles[16].
+pub const Q5_0_BLOCK_SIZE: usize = 32;
+pub const Q5_0_BLOCK_BYTES: usize = 22;
+/// GGML Q5_1 adds a per-block minimum to the Q5_0 layout.
+pub const Q5_1_BLOCK_BYTES: usize = 24;
+/// GGML Q5_K: d:f16, dmin:f16, scales[12], high bits[32], low nibbles[128].
+pub const Q5_K_BLOCK_SIZE: usize = 256;
+pub const Q5_K_BLOCK_BYTES: usize = 176;
+
+pub fn dequantize_q5_0_block(blk: &[u8], dst: &mut [f32]) {
+    assert_eq!(blk.len(), Q5_0_BLOCK_BYTES);
+    assert_eq!(dst.len(), Q5_0_BLOCK_SIZE);
+    let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+    let high = u32::from_le_bytes(blk[2..6].try_into().unwrap());
+    for (i, value) in dst.iter_mut().enumerate() {
+        let low = (blk[6 + i % 16] >> (4 * (i / 16))) & 15;
+        let q = low as i32 + (((high >> i) & 1) as i32 * 16) - 16;
+        *value = d * q as f32;
+    }
+}
+
+pub fn dequantize_q5_k_block(blk: &[u8], dst: &mut [f32]) {
+    assert_eq!(blk.len(), Q5_K_BLOCK_BYTES);
+    assert_eq!(dst.len(), Q5_K_BLOCK_SIZE);
+    let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+    let dmin = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+    for group in 0..8 {
+        let (scale, min) = get_scale_min_k4(group, &blk[4..16]);
+        for j in 0..32 {
+            let low = (blk[48 + (group / 2) * 32 + j] >> (4 * (group % 2))) & 15;
+            let high = (blk[16 + j] >> group) & 1;
+            dst[group * 32 + j] = (d * scale as f32) * (low + high * 16) as f32 - dmin * min as f32;
+        }
+    }
+}
+
+pub fn dequantize_q5_1_block(blk: &[u8], dst: &mut [f32]) {
+    assert_eq!(blk.len(), Q5_1_BLOCK_BYTES);
+    assert_eq!(dst.len(), Q5_0_BLOCK_SIZE);
+    let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+    let min = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+    let high = u32::from_le_bytes(blk[4..8].try_into().unwrap());
+    for (i, value) in dst.iter_mut().enumerate() {
+        let low = (blk[8 + i % 16] >> (4 * (i / 16))) & 15;
+        *value = d * (low as u32 + ((high >> i) & 1) * 16) as f32 + min;
+    }
+}
+
 /// GGML Q6_K super-block: 256 elements in 210 bytes (ql[128], qh[64], scales[16], d:f16).
 pub const Q6_K_BLOCK_SIZE: usize = 256;
 pub const Q6_K_BLOCK_BYTES: usize = 210;
@@ -498,6 +546,17 @@ pub fn dequantize_row_to_f32(
     dst: &mut [f32],
 ) -> Result<(), String> {
     let n = dst.len();
+    let (block, _) = dtype
+        .block_layout()
+        .ok_or_else(|| format!("unknown dtype: {dtype}"))?;
+    if !(n as u64).is_multiple_of(block)
+        || dtype.tensor_bytes(n as u64) != Some(row_bytes.len() as u64)
+    {
+        return Err(format!(
+            "invalid {dtype} row: {n} elements, {} bytes",
+            row_bytes.len()
+        ));
+    }
     match dtype {
         GgmlType::F32 => {
             for (i, chunk) in row_bytes.as_chunks::<4>().0.iter().take(n).enumerate() {
@@ -530,6 +589,33 @@ pub fn dequantize_row_to_f32(
                     dst[b * 32 + j] = d * (((bv & 0x0f) as i32 - 8) as f32);
                     dst[b * 32 + j + 16] = d * ((((bv >> 4) & 0x0f) as i32 - 8) as f32);
                 }
+            }
+            Ok(())
+        }
+        GgmlType::Q5_0 => {
+            for (src, dst) in row_bytes
+                .chunks_exact(Q5_0_BLOCK_BYTES)
+                .zip(dst.chunks_exact_mut(Q5_0_BLOCK_SIZE))
+            {
+                dequantize_q5_0_block(src, dst);
+            }
+            Ok(())
+        }
+        GgmlType::Q5_1 => {
+            for (src, dst) in row_bytes
+                .chunks_exact(Q5_1_BLOCK_BYTES)
+                .zip(dst.chunks_exact_mut(Q5_0_BLOCK_SIZE))
+            {
+                dequantize_q5_1_block(src, dst);
+            }
+            Ok(())
+        }
+        GgmlType::Q5K => {
+            for (src, dst) in row_bytes
+                .chunks_exact(Q5_K_BLOCK_BYTES)
+                .zip(dst.chunks_exact_mut(Q5_K_BLOCK_SIZE))
+            {
+                dequantize_q5_k_block(src, dst);
             }
             Ok(())
         }

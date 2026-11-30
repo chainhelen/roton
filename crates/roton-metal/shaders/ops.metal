@@ -507,6 +507,93 @@ kernel void q6_k_gemv_f32(
     }
 }
 
+// Q5 kernels: one simdgroup per row, lanes cooperate within each block.
+// Unpack in registers while reading the original mmap-backed GGUF weights.
+kernel void q5_0_gemv_f32(
+    device const uchar* w_bytes [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+    uint blocks = p.in_dim / 32;
+    device const uchar* rp = w_bytes + ulong(row) * ulong(blocks) * 22;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks; ++b) {
+        device const uchar* bp = rp + ulong(b) * 22;
+        float d = float(*reinterpret_cast<device const half*>(bp));
+        uint low = (bp[6 + lane % 16] >> (4 * (lane / 16))) & 15u;
+        uint high = (bp[2 + lane / 8] >> (lane % 8)) & 1u;
+        float weight = d * float(int(low + high * 16) - 16);
+        acc += weight * x[b * 32 + lane];
+    }
+    float total = simd_sum(acc);
+    if (lane == 0) y[row] = total;
+}
+
+kernel void q5_1_gemv_f32(
+    device const uchar* w_bytes [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+    uint blocks = p.in_dim / 32;
+    device const uchar* rp = w_bytes + ulong(row) * ulong(blocks) * 24;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks; ++b) {
+        device const uchar* bp = rp + ulong(b) * 24;
+        float d = float(*reinterpret_cast<device const half*>(bp));
+        uint low = (bp[8 + lane % 16] >> (4 * (lane / 16))) & 15u;
+        uint high = (bp[4 + lane / 8] >> (lane % 8)) & 1u;
+        float minimum = float(*reinterpret_cast<device const half*>(bp + 2));
+        float weight = d * float(low + high * 16) + minimum;
+        acc += weight * x[b * 32 + lane];
+    }
+    float total = simd_sum(acc);
+    if (lane == 0) y[row] = total;
+}
+
+kernel void q5_k_gemv_f32(
+    device const uchar* w_bytes [[buffer(0)]],
+    device const float* x [[buffer(1)]],
+    device float* y [[buffer(2)]],
+    constant GemvParams& p [[buffer(3)]],
+    uint tgid [[threadgroup_position_in_grid]],
+    uint sgitg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    uint row = tgid * 4 + sgitg;
+    if (row >= p.out_dim) return;
+    uint blocks = p.in_dim / 256;
+    device const uchar* rp = w_bytes + ulong(row) * ulong(blocks) * 176;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks; ++b) {
+        device const uchar* bp = rp + ulong(b) * 176;
+        float d = float(*reinterpret_cast<device const half*>(bp));
+        float dmin = float(*reinterpret_cast<device const half*>(bp + 2));
+        uint high = bp[16 + lane];
+        for (uint group = 0; group < 8; ++group) {
+            uchar scale, minimum;
+            get_scale_min_k4_metal(group, bp + 4, scale, minimum);
+            uint low = (bp[48 + (group / 2) * 32 + lane] >> (4 * (group % 2))) & 15u;
+            uint quant = low + ((high >> group) & 1u) * 16;
+            float weight = (d * float(scale)) * float(quant) - dmin * float(minimum);
+            acc += weight * x[b * 256 + group * 32 + lane];
+        }
+    }
+    float total = simd_sum(acc);
+    if (lane == 0) y[row] = total;
+}
+
 // ---------------------------------------------------------------------------
 // 13. FP16 & FP32 decode GEMV (used for unquantized lm_head / small projections)
 // ---------------------------------------------------------------------------

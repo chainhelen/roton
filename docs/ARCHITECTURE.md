@@ -2,6 +2,12 @@
 
 This document defines the long-term software architecture of **roton**, designed to evolve cleanly from a single-Mac Rust + Metal 4 / MPP inference engine (`v0.1`–`v1.0`) to an online MoE pruner and heterogeneous multi-Mac Thunderbolt cluster (`v2.0`).
 
+## Implementation status
+
+This is a design document, not a list of shipped capabilities. v0.2.2 runs dense llama-architecture GGUF models with sequential prefill and greedy decoding. It includes zero-copy mapped weights, quantized Metal GEMV (including Q5_0 / Q5_1 / Q5_K), and separate Metal 3 / Metal 4 MPP GEMM benchmarks. Batched MPP prefill is not connected to the model runner yet.
+
+The product sequence is **single-Mac inference first, Thunderbolt multi-Mac inference second**. Version 2 aims to combine Mac memory for models too large for a single machine, a similar use case to exo. Expert pruning is an additional research direction. MoE, pruning, residency sets, streaming, serving and clustering below are planned; their speed and memory targets are not validated product claims. Interactive chat and agent harnesses are outside the engine scope.
+
 ---
 
 ## 1. Design Principles
@@ -24,7 +30,7 @@ roton/
 │   ├── roton-metal/      [v0.1 ✓] Objective-C++ ARC Metal shim + MSL 3.1 / 4.0 MPP
 │   │                              compute shaders, buffer arena, residency sets
 │   ├── roton-cli/        [v0.1 ✓] Single-binary entrypoint (`info`, `plan`, `bench`,
-│   │                              `inspect`, future `run`/`chat`/`serve`/`prune`)
+│   │                              `inspect`, `run`, future `serve`/`prune`)
 │   ├── roton-moe/        [v0.5  ] Top-K routing, batched expert dispatch, hot-expert
 │   │                              LRU cache, online domain profiler & weight pruner
 │   ├── roton-server/     [v0.8  ] OpenAI + Anthropic HTTP server, Radix KV prefix cache,
@@ -63,7 +69,7 @@ LLM inference has two distinct hardware bottlenecks on Apple Silicon:
 
 Apple Silicon enforces a soft GPU residency cap (`recommendedMaxWorkingSetSize`, typically ~75–78% of physical RAM — e.g. `37.4 GiB` on a `48 GiB` MacBook Pro). Crossing that boundary triggers macOS memory compression and collapses throughput.
 
-`roton` enforces a strict memory budget:
+The planned runtime will enforce a memory budget through:
 1. **Zero-copy weight mapping:** Align GGUF tensor slices to `4096` / `16384` bytes (`vm_page_size`) and wrap with `newBufferWithBytesNoCopy`.
 2. **MTLResidencySet (macOS 15+):** Pin resident dense layers, KV buffers, and hot routed experts explicitly so the Metal driver avoids per-command-buffer residency tracking overhead.
 3. **Three-tier MoE placement:**
@@ -92,7 +98,7 @@ To avoid becoming a bloated generic wrapper while staying genuinely useful to ev
 A 195 GB GLM-5.3-Flash model cannot fit into 48 GB RAM at full speed. However, individual workloads (e.g., Rust/Go systems coding) activate a highly skewed subset of routed experts:
 1. User runs `roton profile` (or chats normally while `.roton_profile` records per-layer expert activation frequency & router gate mass).
 2. `roton prune --target-gb 30` compacts only the active/high-mass experts per layer into a standalone personal GGUF/roton checkpoint, remapping router indices cleanly.
-3. Result: a personal domain-specialized sub-model that fits 100% inside 48 GB unified memory and jumps from ~1 tok/s SSD streaming to **30–60+ tok/s**.
+3. Research goal: a domain-specialized sub-model that fits in unified memory. Measure quality loss, perplexity and real workload throughput before making claims about acceleration.
 
 ---
 

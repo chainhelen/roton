@@ -61,6 +61,9 @@ struct RotonMetalCtx {
     id<MTLComputePipelineState> pso_q4_0_gemv;
     id<MTLComputePipelineState> pso_q4_k_gemv;
     id<MTLComputePipelineState> pso_q6_k_gemv;
+    id<MTLComputePipelineState> pso_q5_0_gemv;
+    id<MTLComputePipelineState> pso_q5_1_gemv;
+    id<MTLComputePipelineState> pso_q5_k_gemv;
     id<MTLComputePipelineState> pso_f16_gemv;
     id<MTLComputePipelineState> pso_f32_gemv;
     id<MTLComputePipelineState> pso_gqa_decode;
@@ -170,6 +173,9 @@ extern "C" RotonMetalCtx* roton_ctx_create(
         ctx->pso_q8_0_gemv = make_pso(dev, lib_ops, @"q8_0_gemv_f32", err_out, err_cap);
         ctx->pso_q4_0_gemv = make_pso(dev, lib_ops, @"q4_0_gemv_f32", err_out, err_cap);
         ctx->pso_q4_k_gemv = make_pso(dev, lib_ops, @"q4_k_gemv_f32", err_out, err_cap);
+        ctx->pso_q5_1_gemv = make_pso(dev, lib_ops, @"q5_1_gemv_f32", err_out, err_cap);
+        ctx->pso_q5_0_gemv = make_pso(dev, lib_ops, @"q5_0_gemv_f32", err_out, err_cap);
+        ctx->pso_q5_k_gemv = make_pso(dev, lib_ops, @"q5_k_gemv_f32", err_out, err_cap);
         ctx->pso_q6_k_gemv = make_pso(dev, lib_ops, @"q6_k_gemv_f32", err_out, err_cap);
         ctx->pso_f16_gemv = make_pso(dev, lib_ops, @"f16_gemv_f32", err_out, err_cap);
         ctx->pso_f32_gemv = make_pso(dev, lib_ops, @"f32_gemv_f32", err_out, err_cap);
@@ -178,6 +184,7 @@ extern "C" RotonMetalCtx* roton_ctx_create(
         if (!ctx->pso_gemm_m3 || !ctx->pso_rmsnorm || !ctx->pso_rmsnorm_heads || !ctx->pso_rope ||
             !ctx->pso_swiglu || !ctx->pso_add_residual || !ctx->pso_add_bias || !ctx->pso_kv_write ||
             !ctx->pso_q8_0_gemv || !ctx->pso_q4_0_gemv || !ctx->pso_q4_k_gemv || !ctx->pso_q6_k_gemv ||
+            !ctx->pso_q5_1_gemv || !ctx->pso_q5_0_gemv || !ctx->pso_q5_k_gemv ||
             !ctx->pso_f16_gemv || !ctx->pso_f32_gemv || !ctx->pso_gqa_decode) {
             delete ctx;
             return nullptr;
@@ -542,7 +549,7 @@ extern "C" void roton_op_kv_write(
 
 extern "C" void roton_op_quant_gemv(
     RotonMetalCtx* ctx,
-    int32_t quant_kind, // 0=Q8_0, 1=Q4_0, 2=Q4_K, 3=Q6_K, 4=F16, 5=F32
+    int32_t quant_kind, // 0=Q8_0, 1=Q4_0, 2=Q4_K, 3=Q6_K, 4=F16, 5=F32, 6=Q5_0, 7=Q5_K, 8=Q5_1
     RotonMetalBuf* w,
     size_t w_byte_offset,
     RotonMetalBuf* x,
@@ -562,6 +569,9 @@ extern "C" void roton_op_quant_gemv(
             case 3: pso = ctx->pso_q6_k_gemv; break;
             case 4: pso = ctx->pso_f16_gemv; break;
             case 5: pso = ctx->pso_f32_gemv; break;
+            case 6: pso = ctx->pso_q5_0_gemv; break;
+            case 7: pso = ctx->pso_q5_k_gemv; break;
+            case 8: pso = ctx->pso_q5_1_gemv; break;
             default:
                 memset(out, 0, sizeof(*out));
                 copy_err(out->error_msg, sizeof(out->error_msg), @"unsupported GEMV quant kind");

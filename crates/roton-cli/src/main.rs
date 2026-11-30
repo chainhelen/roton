@@ -12,7 +12,7 @@ use roton_metal::{
 
 fn print_usage() {
     eprintln!(
-        "roton {} — Zero-friction Rust + Metal 4 / MPP inference engine for Apple Silicon\n\n\
+        "roton {} — Rust + Metal LLM inference engine for Apple Silicon\n\n\
          USAGE:\n\
            roton info                  Show Apple Silicon GPU & Metal 4 / MPP capabilities\n\
            roton plan                  Evaluate target MoE models against this Mac's memory\n\

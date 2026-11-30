@@ -1,8 +1,8 @@
 <div align="center">
 
-# roton
+# roton — Apple Silicon 上的 Rust + Metal 大模型推理引擎
 
-**面向 Apple Silicon 的零依赖 Rust + Metal 4 / MPP 端侧推理引擎。**
+**单个二进制文件，在 Mac 上运行 GGUF 模型。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -14,7 +14,11 @@
 
 ---
 
-`roton` 是专为 Apple Silicon（`M1`–`M5`）从零打造的纯 Rust 大模型与 MoE 推理引擎。它编译为单一无依赖二进制文件，**不需要 Python**，也**不需要安装 15 GB 的 Xcode**（Metal Shader 在运行时直接编译）。在 macOS 26+ 上会自动启用 **Metal 4 / MetalPerformancePrimitives（`matmul2d`）** 释放 Apple M5 GPU 神经网络加速器算力，在 M1–M4 或旧版 macOS 上自动平滑回退到 **Metal 3（`simdgroup_matrix`）**。
+`roton` 是面向 Apple Silicon Mac 的实验性本地 LLM 推理引擎，基于 **Rust 与 Metal**，将 GGUF 权重内存映射至 Metal 缓冲区。提供预编译 macOS arm64 二进制，无需 Cargo、Rust、Python、Xcode 或系统库外的运行依赖。
+
+当前支持 `llama` 架构稠密模型、贪心解码和逐 token prefill，已验证 SmolLM2-135M-Instruct 的 Q8_0、Q4_K_M、Q5_K_M 和 Q5_K_S。下一重点是将**批处理 Metal 4 / MPP Prefill 接入真实模型推理**；下方 MPP 成绩目前仅来自独立算子基准。
+
+第一版聚焦单机推理；**第二版计划通过雷电连接多台 Mac，联合内存运行更大的模型**。MoE 专家统计和裁剪属于研究方向，尚未实现。
 
 > 名称取自朗道超流理论中的准粒子 *roton（旋子）*——寓意 Token 在统一内存中零阻力高速流动。
 
@@ -54,8 +58,8 @@ Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xco
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.1/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.1/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.2/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.2/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # 仅在校验通过后继续
 tar -xzf roton-macos-arm64.tar.gz
@@ -88,24 +92,38 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## 当前支持范围与限制（`v0.2.0`）
+## 当前支持范围与限制（`v0.2.2`）
 
 - **已验证可端到端运行（`roton run`）**：
   - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
-  - 已支持的矩阵权重量化类型：`Q8_0`、`Q4_0`、`Q4_K`、`Q6_K`、`F16`、`F32`（RMSNorm 权重为 `F32`）。
+  - 已支持的矩阵权重量化类型：`Q8_0`、`Q4_0`、`Q4_K`、`Q5_0`、`Q5_1`、`Q5_K`、`Q6_K`、`F16`、`F32`（RMSNorm 权重为 `F32`）。
   - 支持零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy`、内置 GGUF BPE / SentencePiece 分词器及单 Command Buffer 逐 Token GPU 执行。
 - **当前限制**：
   - **仅支持 Greedy（贪心）解码**（温度采样与 top-p 采样尚未接入 `roton run`）。
   - **Prompt Prefill 为逐 Token 串行执行**（批处理 Metal 4 / MPP Prefill 在后续里程碑实现）。
-  - **尚未实现 `Q5_0` / `Q5_K` 算子**：在非 256 对齐维度上可能回退为 `Q5_0` 的混合 `Q4_K_M` 权重暂不支持（当前请优先使用 `Q8_0`、`Q4_0` 或 `F16`）。
   - **Qwen、MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器与 OpenAI/Anthropic HTTP 服务仍在路线图阶段，尚未在 `roton run` 中开放。
 
+## 混合量化 GGUF
+
+v0.2.2 增加 Q5_0、Q5_1、Q5_K CPU 解码和 Metal GEMV。文件名不代表所有张量都采用同一种格式：SmolLM2 的 Q4_K_M 包含 Q5_0，Q5_K_M 和 Q5_K_S 在非 256 对齐维度上包含 Q5_1。旧版 v0.2.1 会拒绝这些文件，现在已通过真实推理验证。
+
+```sh
+curl -fL -o SmolLM2-135M-Instruct-Q4_K_M.gguf \
+  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf
+roton run SmolLM2-135M-Instruct-Q4_K_M.gguf \
+  "The capital of France is" --max-tokens 32 --max-ctx 256
+```
+
+测试文件、参考数据与误差标准见[验证与复现说明](docs/VALIDATION.md)。这些验证不代表已经完成与其他引擎的整模型对齐或性能领先证明。
+
 ## 硬件自动分流
+
+以下为 GEMM 基准路径。模型运行器当前使用量化 GEMV 和逐 token prefill，尚未实现按模型自动调优。
 
 ```text
 roton 启动探测 (MTLDevice + NSProcessInfo)
   ├── Apple10 (M5) + macOS 26+     ──▶ Metal 4 / MPP `matmul2d`（调用 GPU 内置神经网络加速器）
-  ├── Apple7–9 (M1–M4) + macOS 26+ ──▶ MPP `matmul2d` / Metal 3 `simdgroup_matrix`（按实测择优）
+  ├── Apple7–9 (M1–M4) + macOS 26+ ──▶ MPP `matmul2d` / Metal 3 `simdgroup_matrix`（依硬件能力）
   └── macOS 13–15（全系 M 芯片）    ──▶ Metal 3 `simdgroup_matrix` 通用回退路径
 ```
 

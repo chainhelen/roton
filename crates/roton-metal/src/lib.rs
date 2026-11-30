@@ -39,6 +39,9 @@ pub enum QuantGemvKind {
     Q4_0,
     Q4K,
     Q6K,
+    Q5_0,
+    Q5_1,
+    Q5K,
     F16,
     F32,
 }
@@ -50,6 +53,9 @@ impl QuantGemvKind {
             GgmlType::Q4_0 => Some(Self::Q4_0),
             GgmlType::Q4K => Some(Self::Q4K),
             GgmlType::Q6K => Some(Self::Q6K),
+            GgmlType::Q5_0 => Some(Self::Q5_0),
+            GgmlType::Q5_1 => Some(Self::Q5_1),
+            GgmlType::Q5K => Some(Self::Q5K),
             GgmlType::F16 => Some(Self::F16),
             GgmlType::F32 => Some(Self::F32),
             _ => None,
@@ -64,6 +70,9 @@ impl QuantGemvKind {
             Self::Q6K => 3,
             Self::F16 => 4,
             Self::F32 => 5,
+            Self::Q5_0 => 6,
+            Self::Q5K => 7,
+            Self::Q5_1 => 8,
         }
     }
 
@@ -77,6 +86,9 @@ impl QuantGemvKind {
             Self::Q6K => out * (inp / 256.0) * 210.0,
             Self::F16 => out * inp * 2.0,
             Self::F32 => out * inp * 4.0,
+            Self::Q5_0 => out * (inp / 32.0) * 22.0,
+            Self::Q5_1 => out * (inp / 32.0) * 24.0,
+            Self::Q5K => out * (inp / 256.0) * 176.0,
         }
     }
 }
@@ -88,6 +100,9 @@ impl fmt::Display for QuantGemvKind {
             Self::Q4_0 => write!(f, "Q4_0"),
             Self::Q4K => write!(f, "Q4_K"),
             Self::Q6K => write!(f, "Q6_K"),
+            Self::Q5_0 => write!(f, "Q5_0"),
+            Self::Q5_1 => write!(f, "Q5_1"),
+            Self::Q5K => write!(f, "Q5_K"),
             Self::F16 => write!(f, "F16"),
             Self::F32 => write!(f, "F32"),
         }
@@ -1147,6 +1162,87 @@ mod tests {
         )
         .unwrap();
         assert!(max_abs_diff(ba.as_f32_slice(), &expected_attn) < 1e-5);
+    }
+
+    #[test]
+    fn q5_gemv_matches_external_reference() {
+        let ctx = MetalContext::new().expect("MetalContext");
+        for (kind, block, packed, reference) in [
+            (
+                QuantGemvKind::Q5_0,
+                32,
+                include_bytes!("../../roton-core/tests/fixtures/q5_0.bin").as_slice(),
+                include_bytes!("../../roton-core/tests/fixtures/q5_0.f32le").as_slice(),
+            ),
+            (
+                QuantGemvKind::Q5_1,
+                32,
+                include_bytes!("../../roton-core/tests/fixtures/q5_1.bin").as_slice(),
+                include_bytes!("../../roton-core/tests/fixtures/q5_1.f32le").as_slice(),
+            ),
+            (
+                QuantGemvKind::Q5K,
+                256,
+                include_bytes!("../../roton-core/tests/fixtures/q5_k.bin").as_slice(),
+                include_bytes!("../../roton-core/tests/fixtures/q5_k.f32le").as_slice(),
+            ),
+        ] {
+            let reference: Vec<f32> = reference
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            let bytes_per_block = packed.len() / 15;
+            // Row tails, block-loop boundaries and a GGUF-style nonzero offset.
+            for (rows, blocks, offset) in [(1, 1, 0), (3, 2, 32), (5, 3, 256), (7, 33, 32)] {
+                let cols = blocks * block;
+                let x: Vec<f32> = (0..cols).map(|i| ((i % 23) as f32 - 11.0) / 32.0).collect();
+                let mut w = vec![0xa5; offset];
+                let mut expected = vec![0.0f64; rows];
+                for (r, dst) in expected.iter_mut().enumerate() {
+                    for b in 0..blocks {
+                        let source = (r * blocks + b) % 15;
+                        w.extend_from_slice(
+                            &packed[source * bytes_per_block..(source + 1) * bytes_per_block],
+                        );
+                        for j in 0..block {
+                            *dst += reference[source * block + j] as f64 * x[b * block + j] as f64;
+                        }
+                    }
+                }
+                let mut bw = ctx.alloc_buffer(w.len()).unwrap();
+                let mut bx = ctx.alloc_buffer(cols * 4).unwrap();
+                let mut by = ctx.alloc_buffer((rows + 1) * 4).unwrap();
+                bw.copy_from_bytes(&w);
+                bx.copy_from_f32(&x);
+                let config = QuantGemvConfig {
+                    out_dim: rows as u32,
+                    in_dim: cols as u32,
+                    w_byte_offset: offset,
+                    warmup_iters: 0,
+                    bench_iters: 1,
+                };
+                for batched in [false, true] {
+                    by.copy_from_f32(&vec![12345.0; rows + 1]);
+                    if batched {
+                        ctx.batch_begin().unwrap();
+                    }
+                    ctx.quant_gemv(kind, config, &bw, &bx, &mut by).unwrap();
+                    if batched {
+                        ctx.batch_commit_wait().unwrap();
+                    }
+                    for (r, &want) in expected.iter().enumerate() {
+                        let got = by.as_f32_slice()[r] as f64;
+                        assert!(
+                            (got - want).abs() <= 1e-4 + 1e-5 * want.abs(),
+                            "{kind} {rows}x{cols} row {r}: {got} vs {want}"
+                        );
+                    }
+                    assert_eq!(by.as_f32_slice()[rows], 12345.0);
+                }
+            }
+        }
     }
 
     #[test]

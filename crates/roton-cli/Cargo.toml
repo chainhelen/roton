@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zero-friction Rust + Metal 4 / MPP inference engine for Apple Silicon"
+description.workspace = true
 
 [[bin]]
 name = "roton"
