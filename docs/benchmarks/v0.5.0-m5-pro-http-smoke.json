@@ -1,0 +1,135 @@
+{
+  "release": "v0.5.0",
+  "model": "Qwen3-1.7B-Q4_K_M.gguf",
+  "binary_sha256": "13520323acf9a44ce27fc4cabb46ef93cba87b656b67ab151a972a569f36c489",
+  "health": {
+    "status": "ok",
+    "version": "0.5.0",
+    "model": "qwen3-local"
+  },
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen3-local",
+        "object": "model",
+        "created": 1796041898,
+        "owned_by": "roton"
+      }
+    ]
+  },
+  "scope": "Basic JSON and SSE text requests only; not SDK, tool-calling or answer-quality validation.",
+  "requests": [
+    {
+      "path": "/v1/chat/completions",
+      "body": {
+        "model": "qwen3-local",
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2 + 2?"
+          }
+        ],
+        "max_tokens": 16,
+        "temperature": 0,
+        "stream": false
+      },
+      "response": {
+        "id": "chatcmpl-roton-3",
+        "object": "chat.completion",
+        "created": 1796041898,
+        "model": "qwen3-local",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "<think>\nOkay, the user is asking \"What is 2 + 2"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 16,
+          "completion_tokens": 16,
+          "total_tokens": 32
+        }
+      },
+      "passed": true
+    },
+    {
+      "path": "/v1/chat/completions",
+      "body": {
+        "model": "qwen3-local",
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2 + 2?"
+          }
+        ],
+        "max_tokens": 16,
+        "temperature": 0,
+        "stream": true
+      },
+      "response": {
+        "event_count": 17,
+        "raw_sse": "data: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<think>\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\n\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Okay\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\",\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" the\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" user\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" is\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" asking\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" \\\"\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"What\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" is\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"2\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" +\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"2\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-4\",\"object\":\"chat.completion.chunk\",\"created\":1796041898,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+      },
+      "passed": true
+    },
+    {
+      "path": "/v1/messages",
+      "body": {
+        "model": "qwen3-local",
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2 + 2?"
+          }
+        ],
+        "max_tokens": 16,
+        "temperature": 0,
+        "stream": false
+      },
+      "response": {
+        "id": "msg_roton_5",
+        "type": "message",
+        "role": "assistant",
+        "model": "qwen3-local",
+        "content": [
+          {
+            "type": "text",
+            "text": "<think>\nOkay, the user is asking \"What is 2 + 2"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 16,
+          "output_tokens": 16
+        }
+      },
+      "passed": true
+    },
+    {
+      "path": "/v1/messages",
+      "body": {
+        "model": "qwen3-local",
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 2 + 2?"
+          }
+        ],
+        "max_tokens": 16,
+        "temperature": 0,
+        "stream": true
+      },
+      "response": {
+        "event_count": 21,
+        "raw_sse": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_roton_6\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"qwen3-local\",\"stop_reason\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"<think>\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\n\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Okay\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\",\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" the\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" user\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" is\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" asking\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" \\\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"What\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" is\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" \"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"2\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" +\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" \"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"2\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":16}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      },
+      "passed": true
+    }
+  ]
+}

@@ -19,7 +19,9 @@
 
 `roton` is an experimental **Rust and Metal local LLM inference engine for Apple Silicon Macs**. It memory-maps GGUF weights into Metal buffers and ships as a prebuilt macOS arm64 binary, needing no Cargo, Rust, Python, Xcode, or dependencies beyond macOS system libraries.
 
-v0.5.0 adds a **zero-dependency OpenAI & Anthropic HTTP server (`roton serve`)** (streaming SSE `/v1/chat/completions` and `/v1/messages` for Claude Code / local agents) and one-line **`install.sh`**, building on v0.4.0's **dense Qwen2 / Qwen2.5 and Qwen3 GGUF support** (NeoX RoPE, Q/K/V biases, explicit `head_dim` where `q_dim != hidden_size`, and per-head QK-Norm across both decode and chunked Metal 3 / MPP prefill), **temperature + top-p sampling** (`--temp`, `--top-p`, `--seed`), **ChatML / Llama-3 special-token formatting** (`--chat`), and an **interactive `roton chat` terminal REPL**.
+v0.5.0 adds **`roton serve`: text-generation endpoints shaped like OpenAI `/v1/chat/completions` and Anthropic `/v1/messages`, including SSE streaming**, and one-line **`install.sh`**. The server has no external Rust dependencies. It supports a limited text-only API subset; **tool calling and end-to-end Claude Code / OpenCode compatibility are not verified**. See the [HTTP quick start and supported scope](docs/HTTP_SERVER.md).
+
+This builds on v0.4.0's **dense Qwen2 / Qwen2.5 and Qwen3 GGUF support** (NeoX RoPE, Q/K/V biases, explicit `head_dim` where `q_dim != hidden_size`, and per-head QK-Norm across both decode and chunked Metal 3 / MPP prefill), **temperature + top-p sampling** (`--temp`, `--top-p`, `--seed`), **ChatML / Llama-3 special-token formatting** (`--chat`), and an **interactive `roton chat` terminal REPL**.
 
 Tested end-to-end on real GGUF checkpoints: **SmolLM2-135M-Instruct** (`Q8_0`, `Q4_K_M`, `Q5_K_M`, `Q5_K_S`), **Qwen2.5-0.5B-Instruct** (`Q4_K_M`), **Qwen3-0.6B** (`Q4_K_M`), and **Qwen3-1.7B** (`Q4_K_M`). Enable chunked prompt prefill with `--prefill-batch 64`; sequential prefill remains the default for `roton run` (`roton chat` defaults to batch 64).
 
@@ -41,8 +43,18 @@ Apple M5 Pro (48 GiB, macOS 26), zero-copy `mmap` → Metal, `--chat` with ChatM
 | **Qwen2.5-0.5B-Instruct** (`qwen2`) | 18 tok | Metal 3 batch 64 | 91.93 ms (195.8 tok/s) | 194.0 steps/s | 3.14× prefill vs sequential |
 | **Qwen2.5-0.5B-Instruct** (`qwen2`) | 18 tok | **Metal 4 MPP batch 64** | **69.78 ms (258.0 tok/s)** | **199.1 steps/s** | **4.14× vs sequential, 1.32× vs Metal 3** |
 | **Qwen3-0.6B** (`qwen3`, 28L, `q_dim=2048`, QK-Norm) | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms (266.8 tok/s)** | **101.1 steps/s** | Native `<think>` output verified |
-| **Qwen3-1.7B** (`qwen3`, 28L, `d=2048`, 1.05 GB) | 22 tok | Metal 3 batch 64 | 711.03 ms (30.9 tok/s) | 71.7 steps/s | Identical 64-tok output vs MPP |
-| **Qwen3-1.7B** (`qwen3`, 28L, `d=2048`, 1.05 GB) | 22 tok | **Metal 4 MPP batch 64** | **217.24 ms (101.3 tok/s)** | **71.8 steps/s** | **3.27× prefill over Metal 3** |
+
+### Qwen3-1.7B repeated prefill measurements (`v0.5.0`)
+
+Public release binary, Q4_K_M, raw prompts, batch 64, five measurements after one warmup per case/backend:
+
+| Prompt tokens | Metal 3 | MPP | Metal 3 / MPP |
+|---:|---:|---:|---:|
+| 5 | 252.11 ms | 214.43 ms | 1.18× |
+| 117 | 464.44 ms | 323.77 ms | 1.43× |
+| 453 | 1575.33 ms | 1059.28 ms | 1.49× |
+
+All 30 measured runs produced matching 16-token output within each prompt. These are model-side prefill timings, not startup latency or a comparison with other engines. [Raw data, reproducible commands and limits](docs/QWEN3_BENCHMARKS.md).
 
 ### Model prefill: sequential vs Metal 3 vs MPP (`v0.3.0`)
 
@@ -71,6 +83,18 @@ A [separate pinned llama.cpp Metal comparison](docs/REFERENCE_BENCHMARKS.md) now
 | **Decode · `Q4_0` GEMV (zero-copy unified memory)** | 14336 × 4096 | **0.138 ms** | **239.8 GB/s** | — | `< 1e-4` |
 
 ## Quick Start
+
+Install the prebuilt Apple Silicon binary (the script verifies `SHA256SUMS`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+```
+
+Then download a model using the commands below. The installer does not download model weights.
+
+### Manual installation
 
 Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode required**. The build targets macOS 13+; CI checks macOS 15, and real-model inference has been tested on macOS 26.
 
@@ -105,12 +129,13 @@ curl -fL -o Qwen3-0.6B-Q4_K_M.gguf \
   https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf
 roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64
 
-# Or start the OpenAI + Anthropic compatible server (connect Claude Code / curl):
+# Or start the experimental text-generation HTTP server:
 roton serve Qwen3-0.6B-Q4_K_M.gguf --port 8080 --prefill-batch 64
-# ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=roton claude --model Qwen3-0.6B-Q4_K_M
 
 roton bench 2048 2048 2048
 ```
+
+Use another terminal for the [curl request examples](docs/HTTP_SERVER.md). The server command stays in the foreground until stopped.
 
 ### Developers: build from source
 
@@ -130,6 +155,7 @@ cargo build --release --locked
   - Supported matrix tensor types: `Q8_0`, `Q4_0`, `Q4_K`, `Q5_0`, `Q5_1`, `Q5_K`, `Q6_K`, `F16`, `F32` (with `F32` RMSNorm weights).
   - Zero-copy `mmap` → Metal `newBufferWithBytesNoCopy`, built-in GGUF BPE / SentencePiece tokenizer, and single-command-buffer per-token GPU execution.
 - **Current limitations:**
+  - **HTTP support is text-only.** Tools, tool results and image blocks are not supported; unsupported fields may be silently ignored. Stop reasons are not yet accurate for token-limit termination. Endpoint shape alone does not establish coding-agent compatibility.
   - **Multi-turn `roton chat` re-prefills conversation history** per turn (persistent KV prefix reuse across turns is planned).
   - **Sequential prefill by default**; chunked FP16 prefill is opt-in and can change numerical rounding and generated tokens.
   - **MoE (`Qwen3.6` / `LFM2.5`), GLM-5.x** native runners, and tool-calling JSON grammar / persistent KV prefix caching across HTTP requests are planned milestones.

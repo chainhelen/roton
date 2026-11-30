@@ -19,7 +19,9 @@
 
 `roton` 是面向 Apple Silicon Mac 的实验性本地 LLM 推理引擎，基于 **Rust 与 Metal**，将 GGUF 权重内存映射至 Metal 缓冲区。提供预编译 macOS arm64 二进制，无需 Cargo、Rust、Python、Xcode 或系统库外的运行依赖。
 
-v0.3.0 将 **Metal 3 / Metal 4 MPP 分块 Prefill** 接入了真实的稠密 llama GGUF 推理。加上 `--prefill-batch 64` 即可启用，默认仍按 token 顺序处理。已验证 SmolLM2-135M-Instruct 的 Q8_0、Q4_K_M、Q5_K_M 和 Q5_K_S；贪心解码继续使用原有量化 GEMV 路径。
+v0.5.0 新增 **`roton serve` 文本生成 HTTP 服务**，提供 OpenAI `/v1/chat/completions` 与 Anthropic `/v1/messages` 形状的接口及 SSE 流式响应，并提供一行安装脚本。服务当前只实现文本 API 的子集，**尚不支持工具调用，未验证 Claude Code / OpenCode 的完整工作流**。请求示例见 [HTTP 使用说明](docs/HTTP_SERVER.md)。
+
+已支持稠密 Qwen2 / Qwen2.5、Qwen3 和 llama GGUF，温度与 top-p 采样，以及交互式 `roton chat`。Metal 3 / Metal 4 MPP 分块 Prefill 可用 `--prefill-batch 64` 启用；`roton run` 默认仍按 token 顺序处理。
 
 第一版聚焦单机推理；**第二版计划通过雷电连接多台 Mac，联合内存运行更大的模型**。MoE 专家统计和裁剪属于研究方向，尚未实现。
 
@@ -29,7 +31,7 @@ v0.3.0 将 **Metal 3 / Metal 4 MPP 分块 Prefill** 接入了真实的稠密 lla
 
 ## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
 
-### Qwen2.5 与 Qwen3 端到端实测（`v0.5.0`）
+### Qwen2.5 与 Qwen3 端到端冒烟实测（`v0.4.0`）
 
 Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（ChatML 特殊控制符）+ 贪心解码（`--temp 0`）：
 
@@ -39,11 +41,21 @@ Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（Ch
 | **Qwen2.5-0.5B-Instruct**（`qwen2`） | 18 tok | Metal 3 batch 64 | 91.93 ms（195.8 tok/s） | 194.0 steps/s | Prefill 较串行快 3.14× |
 | **Qwen2.5-0.5B-Instruct**（`qwen2`） | 18 tok | **Metal 4 MPP batch 64** | **69.78 ms（258.0 tok/s）** | **199.1 steps/s** | **较串行快 4.14×，较 Metal 3 快 1.32×** |
 | **Qwen3-0.6B**（`qwen3`，28 层，`q_dim=2048`，QK-Norm） | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms（266.8 tok/s）** | **101.1 steps/s** | 原生 `<think>` 推理输出通过 |
-| **Qwen3-1.7B**（`qwen3`，28 层，`d=2048`，1.05 GB） | 22 tok | Metal 3 batch 64 | 711.03 ms（30.9 tok/s） | 71.7 steps/s | 与 MPP 64-tok 输出逐字一致 |
-| **Qwen3-1.7B**（`qwen3`，28 层，`d=2048`，1.05 GB） | 22 tok | **Metal 4 MPP batch 64** | **217.24 ms（101.3 tok/s）** | **71.8 steps/s** | **Prefill 较 Metal 3 快 3.27×** |
 
 
-### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（`v0.5.0`）
+### Qwen3-1.7B 重复实测（`v0.5.0` 发布程序）
+
+Q4_K_M，原始文本提示，batch 64；每种配置预热一次，再取五次测量中位数：
+
+| Prompt token 数 | Metal 3 | MPP | Metal 3 耗时 / MPP 耗时 |
+|---:|---:|---:|---:|
+| 5 | 252.11 ms | 214.43 ms | 1.18× |
+| 117 | 464.44 ms | 323.77 ms | 1.43× |
+| 453 | 1575.33 ms | 1059.28 ms | 1.49× |
+
+共 30 次测量，同一提示下的 16-token 输出一致。这里只统计模型侧 Prefill，不含启动和模型加载，也不是与其他引擎的对比。[原始数据、复现命令与测试边界](docs/QWEN3_BENCHMARKS.md)。
+
+### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（历史 `v0.3.0` 数据）
 
 同一份 SmolLM2-135M-Instruct **Q5_K_S**，Apple M5 Pro、48 GiB、macOS 26。每种配置先预热一次，再取 5 次测量的中位数，分块大小为 64。计时包含权重展开和最终 logits 计算，不含进程启动与模型加载。
 
@@ -75,10 +87,11 @@ Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（Ch
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
-
-# 启动 OpenAI + Anthropic 双协议本地服务（可直接接入 Claude Code）：
-roton serve Qwen3-1.7B-Q4_K_M.gguf --port 8080 --prefill-batch 64
+export PATH="$HOME/.local/bin:$PATH"
+roton info
 ```
+
+安装脚本不包含模型。按下方步骤下载模型后即可运行；需要 HTTP 文本接口时，见[模型下载、启动服务与 curl 请求示例](docs/HTTP_SERVER.md)。
 
 ### 手动下载或源码编译
 
@@ -126,13 +139,14 @@ cargo build --release --locked
 ## 当前支持范围与限制（`v0.5.0`）
 
 - **已验证可端到端运行（`roton run`）**：
-  - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
+  - 稠密 `llama`、`qwen2`（Qwen2.5）和 `qwen3` GGUF 模型，覆盖 SmolLM2-135M 的四种量化，以及 Qwen2.5-0.5B、Qwen3-0.6B、Qwen3-1.7B 的 `Q4_K_M` 冒烟测试。短输出测试不等于一般性的模型精度验证。
   - 已支持的矩阵权重量化类型：`Q8_0`、`Q4_0`、`Q4_K`、`Q5_0`、`Q5_1`、`Q5_K`、`Q6_K`、`F16`、`F32`（RMSNorm 权重为 `F32`）。
   - 支持零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy`、内置 GGUF BPE / SentencePiece 分词器及单 Command Buffer 逐 Token GPU 执行。
 - **当前限制**：
-  - **仅支持 Greedy（贪心）解码**（温度采样与 top-p 采样尚未接入 `roton run`）。
+  - **HTTP 服务仅支持文本子集**：工具定义、工具结果和图片不受支持，未支持字段可能被静默忽略；达到 token 上限时的停止原因尚未准确区分。不能据此宣称完整兼容编程 Agent。
+  - `roton chat` 每轮重新 Prefill 历史记录，尚未跨轮复用 KV 前缀。
   - **默认按 token 顺序 Prefill**；可选分块 FP16 路径会改变数值舍入，部分输入的生成结果可能不同。
-  - **Qwen、MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器与 OpenAI/Anthropic HTTP 服务仍在路线图阶段，尚未在 `roton run` 中开放。
+  - **MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器、工具调用和跨请求 KV 前缀缓存仍在路线图阶段。
 
 ## 分块 Prompt Prefill
 
