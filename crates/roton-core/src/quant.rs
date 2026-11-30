@@ -263,7 +263,7 @@ pub fn quantize_q8_0(src: &[f32]) -> Vec<u8> {
     let n_blocks = src.len() / Q8_0_BLOCK_SIZE;
     let mut out = Vec::with_capacity(n_blocks * Q8_0_BLOCK_BYTES);
 
-    for blk in src.chunks_exact(Q8_0_BLOCK_SIZE) {
+    for blk in src.as_chunks::<Q8_0_BLOCK_SIZE>().0 {
         let amax = blk.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
         let d = amax / 127.0;
         let id = if d != 0.0 { 1.0 / d } else { 0.0 };
@@ -282,7 +282,7 @@ pub fn quantize_q4_0(src: &[f32]) -> Vec<u8> {
     let n_blocks = src.len() / Q4_0_BLOCK_SIZE;
     let mut out = Vec::with_capacity(n_blocks * Q4_0_BLOCK_BYTES);
 
-    for blk in src.chunks_exact(Q4_0_BLOCK_SIZE) {
+    for blk in src.as_chunks::<Q4_0_BLOCK_SIZE>().0 {
         let mut amax = 0.0f32;
         let mut max_signed = 0.0f32;
         for &v in blk {
@@ -500,13 +500,13 @@ pub fn dequantize_row_to_f32(
     let n = dst.len();
     match dtype {
         GgmlType::F32 => {
-            for (i, chunk) in row_bytes.chunks_exact(4).take(n).enumerate() {
+            for (i, chunk) in row_bytes.as_chunks::<4>().0.iter().take(n).enumerate() {
                 dst[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             }
             Ok(())
         }
         GgmlType::F16 => {
-            for (i, chunk) in row_bytes.chunks_exact(2).take(n).enumerate() {
+            for (i, chunk) in row_bytes.as_chunks::<2>().0.iter().take(n).enumerate() {
                 dst[i] = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
             }
             Ok(())
