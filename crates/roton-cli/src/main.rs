@@ -1,3 +1,6 @@
+mod json;
+mod server;
+
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -10,6 +13,7 @@ use roton_metal::gguf_runner::{GgufRunner, PrefillOptions};
 use roton_metal::{
     BackendPath, GemmConfig, MetalContext, QuantGemvConfig, QuantGemvKind, probe_device,
 };
+use server::{ServeConfig, run_server};
 
 fn print_usage() {
     eprintln!(
@@ -23,7 +27,9 @@ fn print_usage() {
                                        [--temp T] [--top-p P] [--seed S] [--chat] [--system S]\n\
                                        Run Metal inference (llama / qwen2 / qwen3 dense GGUF)\n\
            roton chat <model.gguf> [--max-tokens N] [--max-ctx N] [--prefill-batch N] [--temp T]\n\
-                                       Interactive multi-turn terminal chat",
+                                       Interactive multi-turn terminal chat\n\
+           roton serve <model.gguf> [--host 127.0.0.1] [--port 8080] [--max-ctx 4096] [--prefill-batch 64]\n\
+                                       OpenAI (/v1/chat/completions) & Anthropic (/v1/messages) HTTP server",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -688,6 +694,124 @@ error: {e}"
     ExitCode::SUCCESS
 }
 
+fn cmd_serve(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        eprintln!(
+            "usage: roton serve <model.gguf> [--host 127.0.0.1] [--port 8080] [--max-ctx 4096] [--max-tokens 512] [--prefill-batch 64] [--prefill-backend auto|metal3|mpp] [--model-id NAME]"
+        );
+        return ExitCode::from(2);
+    }
+    let model_path = &args[0];
+    let default_id = std::path::Path::new(model_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("roton-local")
+        .to_string();
+
+    let mut cfg = ServeConfig {
+        host: "127.0.0.1".to_string(),
+        port: 8080,
+        model_id: default_id,
+        max_ctx: 4096,
+        default_max_tokens: 512,
+        prefill: PrefillOptions {
+            batch_size: 64,
+            backend: None,
+        },
+    };
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--host" => {
+                i += 1;
+                match args.get(i) {
+                    Some(h) => cfg.host = h.clone(),
+                    None => {
+                        eprintln!("error: --host expects an address");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--port" | "-p" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<u16>().ok()) {
+                    Some(port) if port > 0 => cfg.port = port,
+                    _ => {
+                        eprintln!("error: --port expects a valid TCP port");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--max-ctx" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => cfg.max_ctx = n,
+                    _ => {
+                        eprintln!("error: --max-ctx expects a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--max-tokens" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => cfg.default_max_tokens = n,
+                    _ => {
+                        eprintln!("error: --max-tokens expects a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--prefill-batch" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n @ 1..=512) => cfg.prefill.batch_size = n,
+                    _ => {
+                        eprintln!("error: --prefill-batch expects an integer in 1..=512");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--prefill-backend" => {
+                i += 1;
+                cfg.prefill.backend = match args.get(i).map(String::as_str) {
+                    Some("auto") => None,
+                    Some("metal3") => Some(BackendPath::Metal3Simdgroup),
+                    Some("mpp") => Some(BackendPath::Metal4Mpp),
+                    _ => {
+                        eprintln!("error: --prefill-backend expects auto, metal3, or mpp");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            "--model-id" => {
+                i += 1;
+                match args.get(i) {
+                    Some(m) => cfg.model_id = m.clone(),
+                    None => {
+                        eprintln!("error: --model-id expects a string");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                eprintln!("error: unknown option {other}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    match run_server(model_path, cfg) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -697,6 +821,7 @@ fn main() -> ExitCode {
         Some("inspect") if args.len() == 2 => cmd_inspect(&args[1]),
         Some("run") => cmd_run(&args[1..]),
         Some("chat") => cmd_chat(&args[1..]),
+        Some("serve") => cmd_serve(&args[1..]),
         _ => {
             print_usage();
             ExitCode::from(2)

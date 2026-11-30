@@ -10,6 +10,9 @@
 [![Platform: Apple Silicon](https://img.shields.io/badge/Platform-Apple%20Silicon%20(M1--M5)-black.svg)](#硬件自动分流)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](Cargo.toml)
 
+<br><br>
+<img src="docs/assets/m5-benchmark.svg" alt="roton Apple M5 Pro Metal 4 MPP vs Metal 3 实测" width="840">
+
 </div>
 
 ---
@@ -26,7 +29,7 @@ v0.3.0 将 **Metal 3 / Metal 4 MPP 分块 Prefill** 接入了真实的稠密 lla
 
 ## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
 
-### Qwen2.5 与 Qwen3 端到端实测（`v0.4.0`）
+### Qwen2.5 与 Qwen3 端到端实测（`v0.5.0`）
 
 Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（ChatML 特殊控制符）+ 贪心解码（`--temp 0`）：
 
@@ -36,9 +39,11 @@ Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（Ch
 | **Qwen2.5-0.5B-Instruct**（`qwen2`） | 18 tok | Metal 3 batch 64 | 91.93 ms（195.8 tok/s） | 194.0 steps/s | Prefill 较串行快 3.14× |
 | **Qwen2.5-0.5B-Instruct**（`qwen2`） | 18 tok | **Metal 4 MPP batch 64** | **69.78 ms（258.0 tok/s）** | **199.1 steps/s** | **较串行快 4.14×，较 Metal 3 快 1.32×** |
 | **Qwen3-0.6B**（`qwen3`，28 层，`q_dim=2048`，QK-Norm） | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms（266.8 tok/s）** | **101.1 steps/s** | 原生 `<think>` 推理输出通过 |
+| **Qwen3-1.7B**（`qwen3`，28 层，`d=2048`，1.05 GB） | 22 tok | Metal 3 batch 64 | 711.03 ms（30.9 tok/s） | 71.7 steps/s | 与 MPP 64-tok 输出逐字一致 |
+| **Qwen3-1.7B**（`qwen3`，28 层，`d=2048`，1.05 GB） | 22 tok | **Metal 4 MPP batch 64** | **217.24 ms（101.3 tok/s）** | **71.8 steps/s** | **Prefill 较 Metal 3 快 3.27×** |
 
 
-### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（`v0.4.0`）
+### 真实模型 Prefill：顺序执行、Metal 3 与 MPP（`v0.5.0`）
 
 同一份 SmolLM2-135M-Instruct **Q5_K_S**，Apple M5 Pro、48 GiB、macOS 26。每种配置先预热一次，再取 5 次测量的中位数，分块大小为 64。计时包含权重展开和最终 logits 计算，不含进程启动与模型加载。
 
@@ -66,6 +71,17 @@ Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（Ch
 
 ## 快速开始
 
+一行安装预编译 `macos-arm64` 单二进制（自动校验 `SHA256SUMS`，无需 Rust/Python/Xcode）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
+
+# 启动 OpenAI + Anthropic 双协议本地服务（可直接接入 Claude Code）：
+roton serve Qwen3-1.7B-Q4_K_M.gguf --port 8080 --prefill-batch 64
+```
+
+### 手动下载或源码编译
+
 Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xcode**。构建目标为 macOS 13+；CI 在 macOS 15 上验证，真实模型推理在 macOS 26 上验证。
 
 ```bash
@@ -73,8 +89,8 @@ Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xco
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.4.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.4.0/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.5.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.5.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # 仅在校验通过后继续
 tar -xzf roton-macos-arm64.tar.gz
@@ -107,7 +123,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## 当前支持范围与限制（`v0.4.0`）
+## 当前支持范围与限制（`v0.5.0`）
 
 - **已验证可端到端运行（`roton run`）**：
   - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
@@ -159,7 +175,7 @@ roton 启动探测 (MTLDevice + NSProcessInfo)
 crates/
 ├── roton-core/      # GGUF v2/v3 零拷贝 mmap 加载、BPE/SentencePiece 分词器、量化布局与内存规划
 ├── roton-metal/     # 持久化 Metal 3 & Metal 4/MPP 引擎、GPU 算子与 GgufRunner
-└── roton-cli/       # 单二进制 `roton` CLI（`info`、`plan`、`bench`、`inspect`、`run`、`chat`）
+└── roton-cli/       # 单二进制 `roton` CLI（`info`、`plan`、`bench`、`inspect`、`run`、`chat`、`serve`）
 ```
 
 完整系统设计请查看 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**，分阶段开发里程碑请查看 **[docs/ROADMAP.md](docs/ROADMAP.md)**。
