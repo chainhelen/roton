@@ -47,28 +47,45 @@ Measured locally on an Apple M5 Pro (48 GiB unified memory) with zero-copy `mmap
 
 ## Quick Start
 
-Requires macOS on Apple Silicon, Rust (`rustup`), and Apple Command Line Tools (`xcode-select --install`).
+Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode required**. The build targets macOS 13+; CI checks macOS 15, and real-model inference has been tested on macOS 26.
+
+```bash
+(
+set -eu
+mkdir -p /tmp/roton-install "$HOME/.local/bin"
+cd /tmp/roton-install
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.1/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.1/SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+# Continue only if the checksum passes
+tar -xzf roton-macos-arm64.tar.gz
+install -m 755 roton "$HOME/.local/bin/roton"
+)
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+```
+
+Add the PATH line to `~/.zshrc` to use `roton` in new terminals. Releases are not yet Apple-notarized; if macOS blocks execution, review it through Privacy & Security rather than disabling system protections.
+
+Download the example model and run it:
+
+```bash
+curl -fL -o SmolLM2-135M-Instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
+roton run SmolLM2-135M-Instruct-Q8_0.gguf \
+  "The capital of France is" --max-tokens 64 --max-ctx 256
+roton bench 2048 2048 2048
+```
+
+### Developers: build from source
+
+Rust and Apple Command Line Tools are needed only when building from source.
 
 ```bash
 git clone https://github.com/chainhelen/roton
 cd roton
-cargo build --release
-
-# 1. Inspect Apple Silicon GPU family, unified memory residency cap, and Metal 4 / MPP status
+cargo build --release --locked
 ./target/release/roton info
-
-# 2. Run real end-to-end Metal inference with SmolLM2-135M-Instruct (138 MB Q8_0 GGUF)
-curl -L -o SmolLM2-135M-Instruct-Q8_0.gguf \
-  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
-./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
-  "The capital of France is" --max-tokens 64 --max-ctx 256
-
-# 3. Benchmark Metal 3 vs Metal 4 / MPP GEMM and quantized decode GEMV on your GPU
-./target/release/roton bench 2048 2048 2048
-
-# 4. Inspect any GGUF v2/v3 header or check MoE memory fit
-./target/release/roton inspect SmolLM2-135M-Instruct-Q8_0.gguf
-./target/release/roton plan
 ```
 
 ## Current Support Scope & Limitations (`v0.2.0`)

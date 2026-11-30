@@ -47,28 +47,45 @@
 
 ## 快速开始
 
-环境要求：Apple Silicon Mac、Rust（`rustup`）、Apple Command Line Tools（`xcode-select --install`）。
+Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xcode**。构建目标为 macOS 13+；CI 在 macOS 15 上验证，真实模型推理在 macOS 26 上验证。
+
+```bash
+(
+set -eu
+mkdir -p /tmp/roton-install "$HOME/.local/bin"
+cd /tmp/roton-install
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.1/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.1/SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+# 仅在校验通过后继续
+tar -xzf roton-macos-arm64.tar.gz
+install -m 755 roton "$HOME/.local/bin/roton"
+)
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+```
+
+将 PATH 那行加入 `~/.zshrc` 后，新终端也可直接使用 `roton`。发布包暂未经过 Apple 公证；如 macOS 拦截，请按系统提示在“隐私与安全性”中审核，不建议关闭系统安全检查。
+
+下载示例模型并运行：
+
+```bash
+curl -fL -o SmolLM2-135M-Instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
+roton run SmolLM2-135M-Instruct-Q8_0.gguf \
+  "The capital of France is" --max-tokens 64 --max-ctx 256
+roton bench 2048 2048 2048
+```
+
+### 开发者：从源码构建
+
+仅修改源码时需要 Rust 和 Apple Command Line Tools。
 
 ```bash
 git clone https://github.com/chainhelen/roton
 cd roton
-cargo build --release
-
-# 1. 探测当前 Mac 的 GPU 架构代际、统一内存常驻上限与 Metal 4 / MPP 状态
+cargo build --release --locked
 ./target/release/roton info
-
-# 2. 下载 SmolLM2-135M-Instruct Q8_0 GGUF（138 MB）并运行端到端 Metal 推理
-curl -L -o SmolLM2-135M-Instruct-Q8_0.gguf \
-  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
-./target/release/roton run SmolLM2-135M-Instruct-Q8_0.gguf \
-  "The capital of France is" --max-tokens 64 --max-ctx 256
-
-# 3. 直接在本机 GPU 上对比 Metal 3 与 Metal 4 / MPP 矩阵乘及量化 GEMV 带宽
-./target/release/roton bench 2048 2048 2048
-
-# 4. 解析任意 GGUF v2/v3 权重或查看 MoE 内存适配规划
-./target/release/roton inspect SmolLM2-135M-Instruct-Q8_0.gguf
-./target/release/roton plan
 ```
 
 ## 当前支持范围与限制（`v0.2.0`）
