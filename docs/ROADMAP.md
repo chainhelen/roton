@@ -2,7 +2,7 @@
 
 The product has two stages. **Version 1 is a single-Mac inference engine**: native Metal execution, useful GGUF compatibility and measured memory/performance behavior. **Version 2 connects multiple Macs over Thunderbolt** so their combined memory can run models that do not fit on one machine. This is the same broad use case as exo; roton's implementation is still planned.
 
-Current release: **v0.2.2**. It remains an early dense-model runner. Near-term priority is integrating **batched Metal 4 / MPP prefill into real inference**, followed by Qwen dense support and tokenizer/logit parity checks against llama.cpp. MPP microbenchmarks alone do not satisfy that goal. Chat interfaces and agent harnesses are outside this work.
+Current release: **v0.2.3**. It remains an early dense-model runner. Near-term priority is integrating **batched Metal 4 / MPP prefill into real inference**, followed by Qwen dense support and tokenizer/logit parity checks against llama.cpp. MPP microbenchmarks alone do not satisfy that goal. Chat interfaces and agent harnesses are outside this work.
 
 Expert profiling/pruning remains a research direction, with quality evaluation required. It does not replace the second-stage Thunderbolt roadmap. Performance targets below are goals, not measured results.
 

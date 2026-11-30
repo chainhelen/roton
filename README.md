@@ -58,8 +58,8 @@ Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode requir
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.2/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.2/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # Continue only if the checksum passes
 tar -xzf roton-macos-arm64.tar.gz
@@ -92,7 +92,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## Current Support Scope & Limitations (`v0.2.2`)
+## Current Support Scope & Limitations (`v0.2.3`)
 
 - **Verified end-to-end today (`roton run`):**
   - Standard dense `llama` GGUF models with tied or untied `output.weight`, verified on **`SmolLM2-135M-Instruct-Q8_0.gguf`** (`bartowski/SmolLM2-135M-Instruct-GGUF`, 138 MB).
@@ -105,7 +105,7 @@ cargo build --release --locked
 
 ## Mixed-quant GGUF models
 
-v0.2.2 adds Q5_0, Q5_1 and Q5_K decoding and Metal GEMV. Mixed files can contain several tensor types: SmolLM2 Q4_K_M uses Q5_0 fallback tensors, while Q5_K_M and Q5_K_S use Q5_1 on dimensions that are not multiples of 256. These files now run; the old v0.2.1 binary rejected them.
+v0.2.3 adds Q5_0, Q5_1 and Q5_K decoding and Metal GEMV. Mixed files can contain several tensor types: SmolLM2 Q4_K_M uses Q5_0 fallback tensors, while Q5_K_M and Q5_K_S use Q5_1 on dimensions that are not multiples of 256. These files now run; the old v0.2.1 binary rejected them.
 
 ```sh
 curl -fL -o SmolLM2-135M-Instruct-Q4_K_M.gguf \

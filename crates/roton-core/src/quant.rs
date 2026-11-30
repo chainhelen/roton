@@ -594,8 +594,10 @@ pub fn dequantize_row_to_f32(
         }
         GgmlType::Q5_0 => {
             for (src, dst) in row_bytes
-                .chunks_exact(Q5_0_BLOCK_BYTES)
-                .zip(dst.chunks_exact_mut(Q5_0_BLOCK_SIZE))
+                .as_chunks::<Q5_0_BLOCK_BYTES>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<Q5_0_BLOCK_SIZE>().0.iter_mut())
             {
                 dequantize_q5_0_block(src, dst);
             }
@@ -603,8 +605,10 @@ pub fn dequantize_row_to_f32(
         }
         GgmlType::Q5_1 => {
             for (src, dst) in row_bytes
-                .chunks_exact(Q5_1_BLOCK_BYTES)
-                .zip(dst.chunks_exact_mut(Q5_0_BLOCK_SIZE))
+                .as_chunks::<Q5_1_BLOCK_BYTES>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<Q5_0_BLOCK_SIZE>().0.iter_mut())
             {
                 dequantize_q5_1_block(src, dst);
             }
@@ -612,8 +616,10 @@ pub fn dequantize_row_to_f32(
         }
         GgmlType::Q5K => {
             for (src, dst) in row_bytes
-                .chunks_exact(Q5_K_BLOCK_BYTES)
-                .zip(dst.chunks_exact_mut(Q5_K_BLOCK_SIZE))
+                .as_chunks::<Q5_K_BLOCK_BYTES>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<Q5_K_BLOCK_SIZE>().0.iter_mut())
             {
                 dequantize_q5_k_block(src, dst);
             }

@@ -5,6 +5,9 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Apple Silicon Metal 3 & Metal 4 / MPP backend for roton"
 
 [dependencies]

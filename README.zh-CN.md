@@ -58,8 +58,8 @@ Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xco
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.2/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.2/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.2.3/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # 仅在校验通过后继续
 tar -xzf roton-macos-arm64.tar.gz
@@ -92,7 +92,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## 当前支持范围与限制（`v0.2.2`）
+## 当前支持范围与限制（`v0.2.3`）
 
 - **已验证可端到端运行（`roton run`）**：
   - 标准 `llama` 稠密 GGUF 模型（支持 tied 或独立 `output.weight`），已完成 **`SmolLM2-135M-Instruct-Q8_0.gguf`**（`bartowski/SmolLM2-135M-Instruct-GGUF`，138 MB）真实推理验证。
@@ -105,7 +105,7 @@ cargo build --release --locked
 
 ## 混合量化 GGUF
 
-v0.2.2 增加 Q5_0、Q5_1、Q5_K CPU 解码和 Metal GEMV。文件名不代表所有张量都采用同一种格式：SmolLM2 的 Q4_K_M 包含 Q5_0，Q5_K_M 和 Q5_K_S 在非 256 对齐维度上包含 Q5_1。旧版 v0.2.1 会拒绝这些文件，现在已通过真实推理验证。
+v0.2.3 增加 Q5_0、Q5_1、Q5_K CPU 解码和 Metal GEMV。文件名不代表所有张量都采用同一种格式：SmolLM2 的 Q4_K_M 包含 Q5_0，Q5_K_M 和 Q5_K_S 在非 256 对齐维度上包含 Q5_1。旧版 v0.2.1 会拒绝这些文件，现在已通过真实推理验证。
 
 ```sh
 curl -fL -o SmolLM2-135M-Instruct-Q4_K_M.gguf \

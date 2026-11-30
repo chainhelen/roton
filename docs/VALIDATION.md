@@ -1,4 +1,4 @@
-# v0.2.2 validation
+# v0.2.3 validation
 
 Tested on an Apple M5 Pro, 48 GiB unified memory, macOS 26. This release extends the inference engine with Q5_0 / Q5_1 / Q5_K CPU row decoding and fused Metal matrix-vector kernels. Weights remain in their packed GGUF representation; the GPU unpacks values in registers, without materializing full float matrices.
 

@@ -7,14 +7,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 authors = ["chainhelen <chainhelen@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/chainhelen/roton"
 homepage = "https://github.com/chainhelen/roton"
 description = "Rust and Metal LLM inference engine for Apple Silicon, with GGUF support"
-keywords = ["llm", "inference", "metal", "apple-silicon", "moe"]
+keywords = ["llm", "inference", "metal", "apple-silicon", "gguf"]
 categories = ["science", "command-line-utilities"]
 
 [profile.release]
