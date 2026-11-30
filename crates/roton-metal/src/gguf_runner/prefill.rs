@@ -113,6 +113,7 @@ impl GgufRunner {
         ctx: &MetalContext,
         state: &mut DecodeState,
         ids: &[u32],
+        start_pos: usize,
         options: PrefillOptions,
     ) -> Result<(u32, BackendPath, usize), String> {
         options.validate()?;
@@ -139,7 +140,8 @@ impl GgufRunner {
         let f = cfg.intermediate_size;
         let kv = cfg.kv_dim();
         for (chunk, tokens) in ids.chunks(options.batch_size).enumerate() {
-            let pos = chunk * options.batch_size;
+            let rel = chunk * options.batch_size;
+            let pos = start_pos + rel;
             let rows = tokens.len();
             for (row, &token) in tokens.iter().enumerate() {
                 let off = self.emb_offset + token as usize * self.emb_row_bytes;
@@ -265,7 +267,7 @@ impl GgufRunner {
             let commit = ctx.batch_commit_wait();
             result?;
             commit?;
-            if pos + rows == ids.len() {
+            if rel + rows == ids.len() {
                 state
                     .x
                     .copy_from_f32(&s.x.as_f32_slice()[(rows - 1) * d..rows * d]);

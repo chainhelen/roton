@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use roton_core::sampler::SamplerConfig;
 use roton_metal::MetalContext;
-use roton_metal::gguf_runner::{GgufRunner, PrefillOptions};
+use roton_metal::gguf_runner::{CachedDecodeSession, GenerateOptions, GgufRunner, PrefillOptions};
 
 use crate::json::{self, Json, escape_json_str};
 
@@ -234,6 +234,7 @@ fn handle_openai_chat(
     stream: &mut TcpStream,
     ctx: &MetalContext,
     runner: &GgufRunner,
+    session: &mut CachedDecodeSession,
     cfg: &ServeConfig,
     req_body: &str,
     req_num: u64,
@@ -260,12 +261,15 @@ fn handle_openai_chat(
 
     if parsed.stream {
         write_sse_headers(stream)?;
-        let res = runner.generate_with_options(
+        let res = runner.generate_with_session(
             ctx,
+            session,
             &prompt,
             parsed.max_tokens,
-            cfg.prefill,
-            parsed.sampler,
+            GenerateOptions {
+                prefill: cfg.prefill,
+                sampler: parsed.sampler,
+            },
             |piece| {
                 let chunk = format!(
                     "data: {{\"id\":{},\"object\":\"chat.completion.chunk\",\"created\":{created},\"model\":{},\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{}}},\"finish_reason\":null}}]}}\n\n",
@@ -287,8 +291,9 @@ fn handle_openai_chat(
                 let _ = stream.write_all(done.as_bytes());
                 let _ = stream.flush();
                 eprintln!(
-                    "[serve] POST /v1/chat/completions (stream) | prefill {} tok ({:.1} tok/s) | decode {} steps ({:.1} steps/s)",
+                    "[serve] POST /v1/chat/completions (stream) | prefill {} tok (cached {}, {:.1} tok/s) | decode {} steps ({:.1} steps/s)",
                     stats.prompt_tokens,
+                    stats.cached_prompt_tokens,
                     stats.prefill_tok_s(),
                     stats.decode_steps,
                     stats.decode_tok_s()
@@ -303,18 +308,22 @@ fn handle_openai_chat(
     }
 
     let mut content = String::new();
-    match runner.generate_with_options(
+    match runner.generate_with_session(
         ctx,
+        session,
         &prompt,
         parsed.max_tokens,
-        cfg.prefill,
-        parsed.sampler,
+        GenerateOptions {
+            prefill: cfg.prefill,
+            sampler: parsed.sampler,
+        },
         |piece| content.push_str(piece),
     ) {
         Ok((_ids, stats)) => {
             eprintln!(
-                "[serve] POST /v1/chat/completions | prefill {} tok ({:.1} tok/s) | decode {} steps ({:.1} steps/s)",
+                "[serve] POST /v1/chat/completions | prefill {} tok (cached {}, {:.1} tok/s) | decode {} steps ({:.1} steps/s)",
                 stats.prompt_tokens,
+                stats.cached_prompt_tokens,
                 stats.prefill_tok_s(),
                 stats.decode_steps,
                 stats.decode_tok_s()
@@ -344,6 +353,7 @@ fn handle_anthropic_messages(
     stream: &mut TcpStream,
     ctx: &MetalContext,
     runner: &GgufRunner,
+    session: &mut CachedDecodeSession,
     cfg: &ServeConfig,
     req_body: &str,
     req_num: u64,
@@ -380,12 +390,15 @@ fn handle_anthropic_messages(
             .map_err(|e| e.to_string())?;
         stream.flush().map_err(|e| e.to_string())?;
 
-        let res = runner.generate_with_options(
+        let res = runner.generate_with_session(
             ctx,
+            session,
             &prompt,
             parsed.max_tokens,
-            cfg.prefill,
-            parsed.sampler,
+            GenerateOptions {
+                prefill: cfg.prefill,
+                sampler: parsed.sampler,
+            },
             |piece| {
                 let ev = format!(
                     "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":{}}}}}\n\n",
@@ -406,8 +419,9 @@ fn handle_anthropic_messages(
                 let _ = stream.write_all(end.as_bytes());
                 let _ = stream.flush();
                 eprintln!(
-                    "[serve] POST /v1/messages (stream) | prefill {} tok ({:.1} tok/s) | decode {} steps ({:.1} steps/s)",
+                    "[serve] POST /v1/messages (stream) | prefill {} tok (cached {}, {:.1} tok/s) | decode {} steps ({:.1} steps/s)",
                     stats.prompt_tokens,
+                    stats.cached_prompt_tokens,
                     stats.prefill_tok_s(),
                     stats.decode_steps,
                     stats.decode_tok_s()
@@ -425,18 +439,22 @@ fn handle_anthropic_messages(
     }
 
     let mut content = String::new();
-    match runner.generate_with_options(
+    match runner.generate_with_session(
         ctx,
+        session,
         &prompt,
         parsed.max_tokens,
-        cfg.prefill,
-        parsed.sampler,
+        GenerateOptions {
+            prefill: cfg.prefill,
+            sampler: parsed.sampler,
+        },
         |piece| content.push_str(piece),
     ) {
         Ok((_ids, stats)) => {
             eprintln!(
-                "[serve] POST /v1/messages | prefill {} tok ({:.1} tok/s) | decode {} steps ({:.1} steps/s)",
+                "[serve] POST /v1/messages | prefill {} tok (cached {}, {:.1} tok/s) | decode {} steps ({:.1} steps/s)",
                 stats.prompt_tokens,
+                stats.cached_prompt_tokens,
                 stats.prefill_tok_s(),
                 stats.decode_steps,
                 stats.decode_tok_s()
@@ -464,6 +482,7 @@ fn handle_anthropic_messages(
 pub fn run_server(model_path: &str, cfg: ServeConfig) -> Result<(), String> {
     let ctx = MetalContext::new()?;
     let runner = GgufRunner::load(&ctx, model_path, cfg.max_ctx)?;
+    let mut session = CachedDecodeSession::new(&ctx, &runner)?;
 
     let addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = TcpListener::bind(&addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
@@ -530,12 +549,24 @@ pub fn run_server(model_path: &str, cfg: ServeConfig) -> Result<(), String> {
                 );
                 write_json_response(&mut stream, "200 OK", &body)
             }
-            ("POST", "/v1/chat/completions") => {
-                handle_openai_chat(&mut stream, &ctx, &runner, &cfg, &req.body, req_num)
-            }
-            ("POST", "/v1/messages") => {
-                handle_anthropic_messages(&mut stream, &ctx, &runner, &cfg, &req.body, req_num)
-            }
+            ("POST", "/v1/chat/completions") => handle_openai_chat(
+                &mut stream,
+                &ctx,
+                &runner,
+                &mut session,
+                &cfg,
+                &req.body,
+                req_num,
+            ),
+            ("POST", "/v1/messages") => handle_anthropic_messages(
+                &mut stream,
+                &ctx,
+                &runner,
+                &mut session,
+                &cfg,
+                &req.body,
+                req_num,
+            ),
             _ => write_json_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#),
         };
         if let Err(e) = res {

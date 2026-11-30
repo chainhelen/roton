@@ -43,7 +43,7 @@ Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（Ch
 | **Qwen3-0.6B**（`qwen3`，28 层，`q_dim=2048`，QK-Norm） | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms（266.8 tok/s）** | **101.1 steps/s** | 原生 `<think>` 推理输出通过 |
 
 
-### Qwen3-1.7B 重复实测（`v0.5.0` 发布程序）
+### Qwen3-1.7B 重复实测（`v0.6.0` 发布程序）
 
 Q4_K_M，原始文本提示，batch 64；每种配置预热一次，再取五次测量中位数：
 
@@ -78,8 +78,10 @@ Q4_K_M，原始文本提示，batch 64；每种配置预热一次，再取五次
 | Prefill · Metal 3 (`simdgroup_matrix`, M1–M5 通用) | 2048 × 2048 × 2048 | 4.08 ms | 4.21 TFLOPS | 1.00× | CPU 基准 |
 | **Prefill · Metal 4 / MPP FP16 (`matmul2d`)** | 2048 × 2048 × 2048 | **1.06 ms** | **16.14 TFLOPS** | **3.84×** | `6.26e-7` |
 | **Prefill · Metal 4 / MPP W8A16 (`half × int8`)** | 2048 × 2048 × 2048 | **1.07 ms** | **16.12 TFLOPS** | **3.83×** | `< 1e-2` |
-| Decode · `Q8_0` GEMV（零拷贝统一内存） | 14336 × 4096 | 0.398 ms | **156.9 GB/s** | — | `< 1e-4` |
-| **Decode · `Q4_0` GEMV（零拷贝统一内存）** | 14336 × 4096 | **0.138 ms** | **239.8 GB/s** | — | `< 1e-4` |
+| **Decode · `Q4_0` GEMV（统一内存）** | 14336 × 4096 | **0.121 ms** | **273.6 GB/s** | — | `< 1e-4` |
+| **Decode · `Q8_0` GEMV（`float4` 向量化）** | 14336 × 4096 | **0.246 ms** | **253.9 GB/s** | +62% | `< 1e-4` |
+| **Decode · `Q4_K` GEMV（8-lane 块内并行）** | 14336 × 4096 | **0.139 ms** | **237.4 GB/s** | +81% | `< 1e-4` |
+| **Decode · `Q6_K` GEMV（8-lane 块内并行）** | 14336 × 4096 | **0.209 ms** | **231.0 GB/s** | +43% | `< 1e-4` |
 
 ## 快速开始
 
@@ -102,8 +104,8 @@ Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xco
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.5.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.5.0/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # 仅在校验通过后继续
 tar -xzf roton-macos-arm64.tar.gz
@@ -136,7 +138,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## 当前支持范围与限制（`v0.5.0`）
+## 当前支持范围与限制（`v0.6.0`）
 
 - **已验证可端到端运行（`roton run`）**：
   - 稠密 `llama`、`qwen2`（Qwen2.5）和 `qwen3` GGUF 模型，覆盖 SmolLM2-135M 的四种量化，以及 Qwen2.5-0.5B、Qwen3-0.6B、Qwen3-1.7B 的 `Q4_K_M` 冒烟测试。短输出测试不等于一般性的模型精度验证。

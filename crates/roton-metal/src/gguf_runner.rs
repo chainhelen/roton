@@ -39,6 +39,7 @@ struct LayerRefs {
 #[derive(Debug, Clone, Copy)]
 pub struct GenerateStats {
     pub prompt_tokens: usize,
+    pub cached_prompt_tokens: usize,
     pub generated_tokens: usize,
     pub prefill_ms: f64,
     pub prefill_backend: Option<crate::BackendPath>,
@@ -51,9 +52,13 @@ pub struct GenerateStats {
 }
 
 impl GenerateStats {
+    pub fn evaluated_prompt_tokens(&self) -> usize {
+        self.prompt_tokens.saturating_sub(self.cached_prompt_tokens)
+    }
+
     pub fn prefill_tok_s(&self) -> f64 {
         if self.prefill_ms > 0.0 {
-            (self.prompt_tokens as f64) / (self.prefill_ms * 1e-3)
+            (self.evaluated_prompt_tokens() as f64) / (self.prefill_ms * 1e-3)
         } else {
             0.0
         }
@@ -68,8 +73,37 @@ impl GenerateStats {
     }
 }
 
-/// Minimal zero-copy GGUF inference runner targeting standard `llama` dense GGUF models
-/// (primary target: `SmolLM2-135M-Instruct`).
+/// Persistent GPU KV-cache session enabling longest-common-prefix reuse across chat turns
+/// and OpenAI/Anthropic HTTP requests.
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GenerateOptions {
+    pub prefill: PrefillOptions,
+    pub sampler: SamplerConfig,
+}
+
+pub struct CachedDecodeSession {
+    state: DecodeState,
+    cached_tokens: Vec<u32>,
+}
+
+impl CachedDecodeSession {
+    pub fn new(ctx: &MetalContext, runner: &GgufRunner) -> Result<Self, String> {
+        Ok(Self {
+            state: DecodeState::new(ctx, runner.cfg)?,
+            cached_tokens: Vec::new(),
+        })
+    }
+
+    pub fn clear(&mut self) {
+        self.cached_tokens.clear();
+    }
+
+    pub fn cached_len(&self) -> usize {
+        self.cached_tokens.len()
+    }
+}
+
 pub struct GgufRunner {
     // Field drop order matters: `weights_buf` holds a zero-copy view of `mapped`,
     // so `weights_buf` MUST be declared before `mapped` to drop first.
@@ -626,11 +660,39 @@ impl GgufRunner {
         max_tokens: usize,
         options: PrefillOptions,
         sampler_cfg: SamplerConfig,
+        on_piece: F,
+    ) -> Result<(Vec<u32>, GenerateStats), String>
+    where
+        F: FnMut(&str),
+    {
+        let mut session = CachedDecodeSession::new(ctx, self)?;
+        self.generate_with_session(
+            ctx,
+            &mut session,
+            prompt,
+            max_tokens,
+            GenerateOptions {
+                prefill: options,
+                sampler: sampler_cfg,
+            },
+            on_piece,
+        )
+    }
+
+    pub fn generate_with_session<F>(
+        &self,
+        ctx: &MetalContext,
+        session: &mut CachedDecodeSession,
+        prompt: &str,
+        max_tokens: usize,
+        req: GenerateOptions,
         mut on_piece: F,
     ) -> Result<(Vec<u32>, GenerateStats), String>
     where
         F: FnMut(&str),
     {
+        let options = req.prefill;
+        let sampler_cfg = req.sampler;
         options.validate()?;
         let mut prompt_ids = self.tokenizer.encode(prompt, true);
         if prompt_ids.is_empty() {
@@ -646,29 +708,44 @@ impl GgufRunner {
             ));
         }
 
-        let mut state = DecodeState::new(ctx, self.cfg)?;
+        // Reuse longest common prefix already present in GPU KV cache (keep >= 1 suffix token
+        // to compute fresh logits for the first generated token).
+        let common = session
+            .cached_tokens
+            .iter()
+            .zip(&prompt_ids)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let reuse = common.min(prompt_ids.len().saturating_sub(1));
+        let suffix = &prompt_ids[reuse..];
+
         let mut sampler = Sampler::new(sampler_cfg);
 
         let t_prefill = Instant::now();
-        let (mut next_tok, prefill_backend, prefill_scratch_bytes) = if options.batch_size > 1 {
-            let (_greedy, backend, bytes) =
-                self.prefill_batched(ctx, &mut state, &prompt_ids, options)?;
-            let sampled = sampler.sample(state.logits.as_f32_slice());
-            (sampled, Some(backend), bytes)
-        } else {
-            for (pos, &tok) in prompt_ids.iter().enumerate() {
-                let _ = self.forward_token_inner(
-                    ctx,
-                    &mut state,
-                    tok,
-                    pos,
-                    pos + 1 == prompt_ids.len(),
-                )?;
-            }
-            let sampled = sampler.sample(state.logits.as_f32_slice());
-            (sampled, None, 0)
-        };
+        let (mut next_tok, prefill_backend, prefill_scratch_bytes) =
+            if options.batch_size > 1 && suffix.len() > 1 {
+                let (_greedy, backend, bytes) =
+                    self.prefill_batched(ctx, &mut session.state, suffix, reuse, options)?;
+                let sampled = sampler.sample(session.state.logits.as_f32_slice());
+                (sampled, Some(backend), bytes)
+            } else {
+                for (i, &tok) in suffix.iter().enumerate() {
+                    let pos = reuse + i;
+                    let _ = self.forward_token_inner(
+                        ctx,
+                        &mut session.state,
+                        tok,
+                        pos,
+                        i + 1 == suffix.len(),
+                    )?;
+                }
+                let sampled = sampler.sample(session.state.logits.as_f32_slice());
+                (sampled, None, 0)
+            };
         let prefill_ms = t_prefill.elapsed().as_secs_f64() * 1000.0;
+
+        session.cached_tokens.clear();
+        session.cached_tokens.extend_from_slice(&prompt_ids);
 
         let mut decode_ms = 0.0;
         let mut decode_steps = 0;
@@ -691,8 +768,9 @@ impl GgufRunner {
             }
             let pos = prompt_ids.len() + step;
             let step_start = Instant::now();
-            let _ = self.forward_token(ctx, &mut state, next_tok, pos)?;
-            next_tok = sampler.sample(state.logits.as_f32_slice());
+            let _ = self.forward_token(ctx, &mut session.state, next_tok, pos)?;
+            session.cached_tokens.push(next_tok);
+            next_tok = sampler.sample(session.state.logits.as_f32_slice());
             decode_ms += step_start.elapsed().as_secs_f64() * 1000.0;
             decode_steps += 1;
         }
@@ -705,6 +783,7 @@ impl GgufRunner {
             generated,
             GenerateStats {
                 prompt_tokens: prompt_ids.len(),
+                cached_prompt_tokens: reuse,
                 generated_tokens,
                 prefill_ms,
                 prefill_backend,
@@ -1103,6 +1182,7 @@ mod tests {
                             &ctx,
                             &mut state,
                             &ids,
+                            0,
                             PrefillOptions {
                                 batch_size,
                                 backend: Some(backend),
@@ -1427,6 +1507,46 @@ mod tests {
                 "{arch}: batched prefill diverged from sequential"
             );
             assert!(stats.prefill_backend.is_some());
+
+            // Verify KV prefix reuse across two turns matches cold prefill token-for-token
+            let mut session = CachedDecodeSession::new(&ctx, &runner).unwrap();
+            let _ = runner
+                .generate_with_session(
+                    &ctx,
+                    &mut session,
+                    "ab",
+                    1,
+                    GenerateOptions {
+                        prefill: PrefillOptions {
+                            batch_size: 4,
+                            backend: None,
+                        },
+                        sampler: SamplerConfig::greedy(),
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let (warm_ids, warm_stats) = runner
+                .generate_with_session(
+                    &ctx,
+                    &mut session,
+                    "abcd",
+                    4,
+                    GenerateOptions {
+                        prefill: PrefillOptions {
+                            batch_size: 4,
+                            backend: None,
+                        },
+                        sampler: SamplerConfig::greedy(),
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(warm_stats.cached_prompt_tokens, 2);
+            assert_eq!(
+                warm_ids, batched_ids,
+                "{arch}: KV prefix reuse diverged from cold prefill"
+            );
 
             drop(runner);
             let _ = std::fs::remove_file(&path);

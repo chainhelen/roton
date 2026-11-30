@@ -163,18 +163,16 @@ kernel void q8_0_gemv_f32(
 
     float acc = 0.0f;
     for (uint b = lane; b < n_blocks; b += 32) {
-        device const uchar* bp = row_ptr + b * 34;
-        half d_h = *reinterpret_cast<device const half*>(bp);
-        float d = float(d_h);
+        device const uchar* bp = row_ptr + (ulong)b * 34;
+        float d = float(*reinterpret_cast<device const half*>(bp));
         device const int8_t* qs = reinterpret_cast<device const int8_t*>(bp + 2);
-        device const float* xb = x + b * 32;
+        device const float4* xb4 = reinterpret_cast<device const float4*>(x + b * 32);
 
         float sum = 0.0f;
-        for (uint i = 0; i < 32; i += 4) {
-            sum += float(qs[i])     * xb[i]
-                 + float(qs[i + 1]) * xb[i + 1]
-                 + float(qs[i + 2]) * xb[i + 2]
-                 + float(qs[i + 3]) * xb[i + 3];
+        for (uint i = 0; i < 8; ++i) {
+            float4 xv = xb4[i];
+            float4 qv = float4(qs[i * 4], qs[i * 4 + 1], qs[i * 4 + 2], qs[i * 4 + 3]);
+            sum += dot(qv, xv);
         }
         acc += d * sum;
     }
@@ -407,43 +405,50 @@ kernel void q4_k_gemv_f32(
     uint row_bytes = n_blocks * 144;
     device const uchar* row_ptr = w_bytes + (ulong)row * (ulong)row_bytes;
 
+    // 8 lanes per 256-elem super-block -> 4 super-blocks in parallel across 32 lanes.
+    // Each lane decodes 1 chunk half (16 bytes -> 32 weights) with vectorized float4 loads.
+    uint b0 = lane >> 3;        // 0..3
+    uint sub = lane & 7u;       // 0..7
+    uint chunk = sub >> 1;      // 0..3
+    uint l_off = (sub & 1u) * 16; // 0 or 16
+    uint is = chunk * 2;
+
     float acc = 0.0f;
-    for (uint b = lane; b < n_blocks; b += 32) {
-        device const uchar* bp = row_ptr + b * 144;
+    for (uint b = b0; b < n_blocks; b += 4) {
+        device const uchar* bp = row_ptr + (ulong)b * 144;
         float d = float(*reinterpret_cast<device const half*>(bp));
         float dmin = float(*reinterpret_cast<device const half*>(bp + 2));
         device const uchar* scales = bp + 4;
-        device const uchar* qs = bp + 16;
-        device const float* xb = x + b * 256;
 
-        uint is = 0;
-        for (uint chunk = 0; chunk < 4; ++chunk) {
-            device const uchar* q = qs + chunk * 32;
-            device const float* xc = xb + chunk * 64;
-            uchar sc1, m1, sc2, m2;
-            get_scale_min_k4_metal(is, scales, sc1, m1);
-            get_scale_min_k4_metal(is + 1, scales, sc2, m2);
-            float d1 = d * float(sc1);
-            float min1 = dmin * float(m1);
-            float d2 = d * float(sc2);
-            float min2 = dmin * float(m2);
+        uchar sc1, m1, sc2, m2;
+        get_scale_min_k4_metal(is, scales, sc1, m1);
+        get_scale_min_k4_metal(is + 1, scales, sc2, m2);
+        float d1 = d * float(sc1);
+        float min1 = dmin * float(m1);
+        float d2 = d * float(sc2);
+        float min2 = dmin * float(m2);
 
-            float sum1 = 0.0f;
-            float sum_x1 = 0.0f;
-            float sum2 = 0.0f;
-            float sum_x2 = 0.0f;
-            for (uint l = 0; l < 32; ++l) {
-                uchar bv = q[l];
-                float x0 = xc[l];
-                float x1 = xc[l + 32];
-                sum1 += float(bv & 0x0Fu) * x0;
-                sum_x1 += x0;
-                sum2 += float(bv >> 4) * x1;
-                sum_x2 += x1;
-            }
-            acc += (d1 * sum1 - min1 * sum_x1) + (d2 * sum2 - min2 * sum_x2);
-            is += 2;
+        device const uchar* q = bp + 16 + chunk * 32 + l_off;
+        device const float4* x0_4 = reinterpret_cast<device const float4*>(x + b * 256 + chunk * 64 + l_off);
+        device const float4* x1_4 = reinterpret_cast<device const float4*>(x + b * 256 + chunk * 64 + 32 + l_off);
+
+        float sum1 = 0.0f, sum_x1 = 0.0f;
+        float sum2 = 0.0f, sum_x2 = 0.0f;
+        for (uint k = 0; k < 4; ++k) {
+            uchar q0 = q[k * 4];
+            uchar q1 = q[k * 4 + 1];
+            uchar q2 = q[k * 4 + 2];
+            uchar q3 = q[k * 4 + 3];
+            float4 xv0 = x0_4[k];
+            float4 xv1 = x1_4[k];
+            float4 lo = float4(q0 & 0x0Fu, q1 & 0x0Fu, q2 & 0x0Fu, q3 & 0x0Fu);
+            float4 hi = float4(q0 >> 4, q1 >> 4, q2 >> 4, q3 >> 4);
+            sum1 += dot(lo, xv0);
+            sum_x1 += xv0.x + xv0.y + xv0.z + xv0.w;
+            sum2 += dot(hi, xv1);
+            sum_x2 += xv1.x + xv1.y + xv1.z + xv1.w;
         }
+        acc += (d1 * sum1 - min1 * sum_x1) + (d2 * sum2 - min2 * sum_x2);
     }
 
     float total = simd_sum(acc);
@@ -471,37 +476,39 @@ kernel void q6_k_gemv_f32(
     uint row_bytes = n_blocks * 210;
     device const uchar* row_ptr = w_bytes + (ulong)row * (ulong)row_bytes;
 
+    // 8 lanes per 256-elem super-block -> 4 super-blocks in parallel across 32 lanes.
+    // Each lane handles 8 consecutive l indices (32 weights) with constant scale index `is`.
+    uint b0 = lane >> 3;          // 0..3
+    uint sub = lane & 7u;         // 0..7
+    uint half_idx = sub >> 2;     // 0..1
+    uint l_base = (sub & 3u) * 8; // 0, 8, 16, 24
+    uint is = l_base >> 4;        // 0 for 0/8, 1 for 16/24
+
     float acc = 0.0f;
-    for (uint b = lane; b < n_blocks; b += 32) {
-        device const uchar* bp = row_ptr + b * 210;
-        device const uchar* ql = bp;
-        device const uchar* qh = bp + 128;
-        device const int8_t* sc = reinterpret_cast<device const int8_t*>(bp + 192);
+    for (uint b = b0; b < n_blocks; b += 4) {
+        device const uchar* bp = row_ptr + (ulong)b * 210;
+        device const uchar* qlh = bp + half_idx * 64 + l_base;
+        device const uchar* qhh = bp + 128 + half_idx * 32 + l_base;
+        device const int8_t* sch = reinterpret_cast<device const int8_t*>(bp + 192) + half_idx * 8;
         float d = float(*reinterpret_cast<device const half*>(bp + 208));
-        device const float* xb = x + b * 256;
+        device const float* xh = x + b * 256 + half_idx * 128 + l_base;
 
-        float bsum = 0.0f;
-        for (uint half_idx = 0; half_idx < 2; ++half_idx) {
-            device const uchar* qlh = ql + half_idx * 64;
-            device const uchar* qhh = qh + half_idx * 32;
-            device const int8_t* sch = sc + half_idx * 8;
-            device const float* xh = xb + half_idx * 128;
+        float s0 = d * float(sch[is]);
+        float s1 = d * float(sch[is + 2]);
+        float s2 = d * float(sch[is + 4]);
+        float s3 = d * float(sch[is + 6]);
 
-            for (uint l = 0; l < 32; ++l) {
-                uint is = l / 16;
-                uchar qhv = qhh[l];
-                int q1 = int((qlh[l] & 0x0Fu) | ((qhv & 0x03u) << 4)) - 32;
-                int q2 = int((qlh[l + 32] & 0x0Fu) | (((qhv >> 2) & 0x03u) << 4)) - 32;
-                int q3 = int((qlh[l] >> 4) | (((qhv >> 4) & 0x03u) << 4)) - 32;
-                int q4 = int((qlh[l + 32] >> 4) | (((qhv >> 6) & 0x03u) << 4)) - 32;
-
-                bsum += float(sch[is])     * float(q1) * xh[l]
-                      + float(sch[is + 2]) * float(q2) * xh[l + 32]
-                      + float(sch[is + 4]) * float(q3) * xh[l + 64]
-                      + float(sch[is + 6]) * float(q4) * xh[l + 96];
-            }
+        float sum0 = 0.0f, sum1 = 0.0f, sum2 = 0.0f, sum3 = 0.0f;
+        for (uint j = 0; j < 8; ++j) {
+            uchar ql0 = qlh[j];
+            uchar ql1 = qlh[j + 32];
+            uchar qhv = qhh[j];
+            sum0 += float(int((ql0 & 0x0Fu) | ((qhv & 0x03u) << 4)) - 32) * xh[j];
+            sum1 += float(int((ql1 & 0x0Fu) | (((qhv >> 2) & 0x03u) << 4)) - 32) * xh[j + 32];
+            sum2 += float(int((ql0 >> 4)    | (((qhv >> 4) & 0x03u) << 4)) - 32) * xh[j + 64];
+            sum3 += float(int((ql1 >> 4)    | (((qhv >> 6) & 0x03u) << 4)) - 32) * xh[j + 96];
         }
-        acc += d * bsum;
+        acc += s0 * sum0 + s1 * sum1 + s2 * sum2 + s3 * sum3;
     }
 
     float total = simd_sum(acc);

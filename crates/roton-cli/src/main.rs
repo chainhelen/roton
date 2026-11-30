@@ -7,9 +7,11 @@ use std::process::ExitCode;
 
 use roton_core::gguf::GgufFile;
 use roton_core::model::{CATALOG, FitStatus, evaluate_fit};
-use roton_core::quant::{f32_to_f16, quantize_q4_0, quantize_q8_0};
+use roton_core::quant::{
+    Q4_K_BLOCK_BYTES, Q6_K_BLOCK_BYTES, f32_to_f16, quantize_q4_0, quantize_q8_0,
+};
 use roton_core::sampler::SamplerConfig;
-use roton_metal::gguf_runner::{GgufRunner, PrefillOptions};
+use roton_metal::gguf_runner::{CachedDecodeSession, GenerateOptions, GgufRunner, PrefillOptions};
 use roton_metal::{
     BackendPath, GemmConfig, MetalContext, QuantGemvConfig, QuantGemvKind, probe_device,
 };
@@ -249,6 +251,52 @@ fn cmd_bench(args: &[String]) -> ExitCode {
     println!(
         "  {:<30}  gpu={:6.3} ms  {:6.1} GB/s",
         "Q4_0 GEMV (unified memory)", g4.avg_gpu_ms, g4.effective_gb_s
+    );
+    let nb = in_dim / 256;
+    let w_q4k = vec![0x3Cu8; out_dim * nb * Q4_K_BLOCK_BYTES];
+    let mut bw4k = ctx.alloc_buffer(w_q4k.len()).unwrap();
+    bw4k.copy_from_bytes(&w_q4k);
+    let g4k = ctx
+        .quant_gemv(
+            QuantGemvKind::Q4K,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 5,
+                bench_iters: 20,
+            },
+            &bw4k,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+    println!(
+        "  {:<30}  gpu={:6.3} ms  {:6.1} GB/s",
+        "Q4_K GEMV (8-lane/block)", g4k.avg_gpu_ms, g4k.effective_gb_s
+    );
+
+    let w_q6k = vec![0x3Cu8; out_dim * nb * Q6_K_BLOCK_BYTES];
+    let mut bw6k = ctx.alloc_buffer(w_q6k.len()).unwrap();
+    bw6k.copy_from_bytes(&w_q6k);
+    let g6k = ctx
+        .quant_gemv(
+            QuantGemvKind::Q6K,
+            QuantGemvConfig {
+                out_dim: out_dim as u32,
+                in_dim: in_dim as u32,
+                w_byte_offset: 0,
+                warmup_iters: 5,
+                bench_iters: 20,
+            },
+            &bw6k,
+            &bx,
+            &mut by,
+        )
+        .unwrap();
+    println!(
+        "  {:<30}  gpu={:6.3} ms  {:6.1} GB/s",
+        "Q6_K GEMV (8-lane/block)", g6k.avg_gpu_ms, g6k.effective_gb_s
     );
 
     ExitCode::SUCCESS
@@ -619,6 +667,13 @@ fn cmd_chat(args: &[String]) -> ExitCode {
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let mut session = match CachedDecodeSession::new(&ctx, &runner) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut history: Vec<(String, String)> = Vec::new();
     let mut turn = 0u64;
 
@@ -647,6 +702,7 @@ fn cmd_chat(args: &[String]) -> ExitCode {
         }
         if user_msg == "/clear" {
             history.clear();
+            session.clear();
             eprintln!("[roton] conversation cleared");
             continue;
         }
@@ -660,12 +716,15 @@ fn cmd_chat(args: &[String]) -> ExitCode {
         turn_sampler.seed = sampler.seed.wrapping_add(turn);
         turn += 1;
 
-        match runner.generate_with_options(
+        match runner.generate_with_session(
             &ctx,
+            &mut session,
             &prompt,
             max_tokens,
-            prefill,
-            turn_sampler,
+            GenerateOptions {
+                prefill,
+                sampler: turn_sampler,
+            },
             |piece| {
                 reply.push_str(piece);
                 let _ = write!(stdout, "{piece}");
@@ -675,8 +734,9 @@ fn cmd_chat(args: &[String]) -> ExitCode {
             Ok((_ids, stats)) => {
                 println!();
                 eprintln!(
-                    "[roton] prefill: {} tok ({:.1} tok/s) | decode: {} steps ({:.1} steps/s)",
+                    "[roton] prefill: {} tok (cached {}, {:.1} tok/s) | decode: {} steps ({:.1} steps/s)",
                     stats.prompt_tokens,
+                    stats.cached_prompt_tokens,
                     stats.prefill_tok_s(),
                     stats.decode_steps,
                     stats.decode_tok_s()

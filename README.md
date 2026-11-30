@@ -79,8 +79,10 @@ A [separate pinned llama.cpp Metal comparison](docs/REFERENCE_BENCHMARKS.md) now
 | Prefill · Metal 3 (`simdgroup_matrix`, M1–M5 fallback) | 2048 × 2048 × 2048 | 4.08 ms | 4.21 TFLOPS | 1.00× | CPU ref |
 | **Prefill · Metal 4 / MPP FP16 (`matmul2d`)** | 2048 × 2048 × 2048 | **1.06 ms** | **16.14 TFLOPS** | **3.84×** | `6.26e-7` |
 | **Prefill · Metal 4 / MPP W8A16 (`half × int8`)** | 2048 × 2048 × 2048 | **1.07 ms** | **16.12 TFLOPS** | **3.83×** | `< 1e-2` |
-| Decode · `Q8_0` GEMV (zero-copy unified memory) | 14336 × 4096 | 0.398 ms | **156.9 GB/s** | — | `< 1e-4` |
-| **Decode · `Q4_0` GEMV (zero-copy unified memory)** | 14336 × 4096 | **0.138 ms** | **239.8 GB/s** | — | `< 1e-4` |
+| **Decode · `Q4_0` GEMV (unified memory)** | 14336 × 4096 | **0.121 ms** | **273.6 GB/s** | — | `< 1e-4` |
+| **Decode · `Q8_0` GEMV (`float4` vectorized)** | 14336 × 4096 | **0.246 ms** | **253.9 GB/s** | +62% | `< 1e-4` |
+| **Decode · `Q4_K` GEMV (8-lane/superblock)** | 14336 × 4096 | **0.139 ms** | **237.4 GB/s** | +81% | `< 1e-4` |
+| **Decode · `Q6_K` GEMV (8-lane/superblock)** | 14336 × 4096 | **0.209 ms** | **231.0 GB/s** | +43% | `< 1e-4` |
 
 ## Quick Start
 
@@ -103,8 +105,8 @@ Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode requir
 set -eu
 mkdir -p /tmp/roton-install "$HOME/.local/bin"
 cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.5.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.5.0/SHA256SUMS
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 # Continue only if the checksum passes
 tar -xzf roton-macos-arm64.tar.gz
@@ -148,7 +150,7 @@ cargo build --release --locked
 ./target/release/roton info
 ```
 
-## Current Support Scope & Limitations (`v0.5.0`)
+## Current Support Scope & Limitations (`v0.6.0`)
 
 - **Verified end-to-end today (`roton run`):**
   - Dense **`llama`**, **`qwen2` (Qwen2.5)**, and **`qwen3`** GGUF models (tied or untied `output.weight`, Q/K/V biases, explicit `head_dim` / `q_dim`, per-head QK-Norm), verified on **`SmolLM2-135M-Instruct`** (`Q8_0`/`Q4_K_M`/`Q5_K_M`/`Q5_K_S`), **`Qwen2.5-0.5B-Instruct-Q4_K_M`**, **`Qwen3-0.6B-Q4_K_M`**, and **`Qwen3-1.7B-Q4_K_M`** (plus `roton serve` OpenAI `/v1/chat/completions` & Anthropic `/v1/messages` with SSE streaming).
@@ -156,7 +158,7 @@ cargo build --release --locked
   - Zero-copy `mmap` → Metal `newBufferWithBytesNoCopy`, built-in GGUF BPE / SentencePiece tokenizer, and single-command-buffer per-token GPU execution.
 - **Current limitations:**
   - **HTTP support is text-only.** Tools, tool results and image blocks are not supported; unsupported fields may be silently ignored. Stop reasons are not yet accurate for token-limit termination. Endpoint shape alone does not establish coding-agent compatibility.
-  - **Multi-turn `roton chat` re-prefills conversation history** per turn (persistent KV prefix reuse across turns is planned).
+  - **Single-session KV prefix cache** in `roton serve` reuses the longest common prompt prefix across sequential turns (multi-slot concurrent `kv_park` is planned).
   - **Sequential prefill by default**; chunked FP16 prefill is opt-in and can change numerical rounding and generated tokens.
   - **MoE (`Qwen3.6` / `LFM2.5`), GLM-5.x** native runners, and tool-calling JSON grammar / persistent KV prefix caching across HTTP requests are planned milestones.
 
