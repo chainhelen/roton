@@ -1,8 +1,19 @@
 # roton Roadmap
 
-The product has two stages. **Version 1 is a single-Mac inference engine**: native Metal execution, useful GGUF compatibility and measured memory/performance behavior. **Version 2 connects multiple Macs over Thunderbolt** so their combined memory can run models that do not fit on one machine. This is the same broad use case as exo; roton's implementation is still planned.
+The product has two stages: a useful single-Mac inference engine, then combining
+multiple Macs' memory over a private network such as Thunderbolt Bridge.
 
-Current release: **v0.3.0**. The dense llama runner now has opt-in chunked FP16 prefill through Metal 3 or MPP, with reproducible model-level comparisons against its sequential path. Next priorities are Qwen dense support, tokenizer/logit parity against llama.cpp, and reducing prefill staging memory with packed-weight kernels. Chat interfaces and agent harnesses are outside this work.
+Current release: **v0.6.0**. Dense Llama/Qwen2/Qwen3 GGUF execution, chunked prefill,
+chat, text HTTP/SSE serving and in-memory KV prefix reuse are implemented.
+
+The source tree now has an **experimental TCP layer pipeline**: explicit layer
+ranges, compact local weight mappings, local KV caches, checkpoint identity
+checks and `cluster verify`. Qwen3-0.6B passed local two-process token parity;
+synthetic fixtures cover two- and three-stage execution. See
+[CLUSTER.md](CLUSTER.md) for commands and raw evidence. Two physical Macs,
+Thunderbolt transport measurements and RDMA remain unverified. The next cluster
+gate is physical two-Mac correctness and memory accounting, before performance
+claims or automatic balancing.
 
 Expert profiling/pruning remains a research direction, with quality evaluation required. It does not replace the second-stage Thunderbolt roadmap. Performance targets below are goals, not measured results.
 
@@ -26,17 +37,18 @@ Expert profiling/pruning remains a research direction, with quality evaluation r
 - [ ] FP16 & Q8_0 KV Cache + split-K decode attention + flash-style prefill attention
 - [x] `Q5_0` / `Q5_1` / `Q5_K` CPU decoders and fused Metal GEMV; pinned llama.cpp dequantization fixtures and GPU checks
 - [x] Real SmolLM2-135M `Q4_K_M`, `Q5_K_M`, `Q5_K_S` GGUF inference
-- [ ] Qwen2.5/3 dense runner + verified tokenizer, logits and greedy token parity against `llama.cpp`
-- [ ] Temperature / top-p sampling
+- [x] Qwen2.5/3 dense runner
+- [ ] Broad tokenizer, logits and greedy token parity against pinned `llama.cpp` checkpoints
+- [x] Temperature / top-p sampling
 - **Exit criterion:** Batched prefill + verified greedy token parity vs `llama.cpp` across dense Llama & Qwen GGUF models, beating `llama.cpp` on M5 prefill.
 
-## Milestone 2 — Fast MoE Engine (`v0.5.0`)
+## Milestone 2 — Fast MoE Engine (research; no assigned release)
 - [ ] Batched top-K MoE router + fused SwiGLU expert dispatch (`roton-moe`)
 - [ ] Full support for **LFM2.5-24B-A2B** and **Qwen3.6-35B-A3B** (including Gated DeltaNet layers)
 - [ ] `MTLResidencySet` pinning (macOS 15+) + async command buffer pipelining
 - **Exit criterion:** All-in-memory `Qwen3.6-35B-A3B` running smoothly on a 48 GB M5 Pro with full M1–M4 fallback verified.
 
-## Milestone 3 — GLM-5.3-Flash + Online Expert Pruning (`v0.8.0`)
+## Milestone 3 — GLM-5.3-Flash + Online Expert Pruning (research; no assigned release)
 - [ ] Native GLM-5.3-Flash kernels: KDA gated delta attention, absorbed DSA latent attention, clamped SwiGLU, mHC, MTP verify
 - [ ] Three-tier expert residency (`GPU Pinned → RAM LRU → NVMe F_NOCACHE async prefetch`)
 - [ ] `roton profile` + `roton prune` — personal domain expert pruning with quality perplexity report
@@ -51,5 +63,7 @@ Expert profiling/pruning remains a research direction, with quality evaluation r
 ## Milestone 5 — Heterogeneous Multi-Mac Thunderbolt Cluster (`v2.0.0`)
 - [ ] `roton-cluster`: mDNS discovery over Thunderbolt bridge (`enX`)
 - [ ] Weighted layer & MoE expert sharding across mixed Macs (`M5 + M4 + M3`)
-- [ ] Persistent low-latency TCP transport + optional macOS 26.2+ Thunderbolt 5 RDMA backend
+- [x] Experimental persistent TCP pipeline with explicit layer ranges; local two-process verification
+- [ ] Correctness, repeated latency and memory measurements on two physical Macs over Thunderbolt
+- [ ] Separately implemented and validated Thunderbolt 5 RDMA backend
 - **Exit criterion:** 3-Mac Thunderbolt cluster running GLM-5.2 4-bit seamlessly with automatic node weighting.

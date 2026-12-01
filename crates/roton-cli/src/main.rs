@@ -1,3 +1,4 @@
+mod cluster;
 mod json;
 mod server;
 
@@ -25,6 +26,7 @@ fn print_usage() {
            roton plan                  Evaluate target MoE models against this Mac's memory\n\
            roton bench [M N K]         Benchmark Prefill (Metal 3 vs Metal 4 MPP) & Decode GEMV\n\
            roton inspect <model.gguf>  Inspect GGUF v2/v3 metadata and tensor layout\n\
+           roton cluster --help        Experimental TCP layer workers, run and parity verification\n\
            roton run <model.gguf> <prompt> [--max-tokens N] [--max-ctx N] [--prefill-batch 1..512] [--prefill-backend auto|metal3|mpp]\n\
                                        [--temp T] [--top-p P] [--seed S] [--chat] [--system S]\n\
                                        Run Metal inference (llama / qwen2 / qwen3 dense GGUF)\n\
@@ -882,6 +884,7 @@ fn main() -> ExitCode {
         Some("run") => cmd_run(&args[1..]),
         Some("chat") => cmd_chat(&args[1..]),
         Some("serve") => cmd_serve(&args[1..]),
+        Some("cluster") => cluster::command(&args[1..]),
         _ => {
             print_usage();
             ExitCode::from(2)

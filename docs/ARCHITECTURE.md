@@ -6,7 +6,7 @@ This document defines the long-term software architecture of **roton**, designed
 
 This is a design document, not a list of shipped capabilities. v0.3.0 runs dense llama-architecture GGUF models with greedy decoding. Sequential prefill is the default; opt-in chunked prefill uses Metal 3 or MPP FP16 GEMM, GPU staging of one projection at a time, absolute-position RoPE and causal GQA. Packed weights remain memory-mapped; quantized GEMV handles decode and the final LM head. Flash-style attention, native packed INT4 MPP and multi-Mac execution below remain designs, not shipped features.
 
-The product sequence is **single-Mac inference first, Thunderbolt multi-Mac inference second**. Version 2 aims to combine Mac memory for models too large for a single machine, a similar use case to exo. Expert pruning is an additional research direction. MoE, pruning, residency sets, streaming, serving and clustering below are planned; their speed and memory targets are not validated product claims. Interactive chat and agent harnesses are outside the engine scope.
+The product sequence is **single-Mac inference first, Thunderbolt multi-Mac inference second**. Version 2 aims to combine Mac memory for models too large for a single machine, a similar use case to exo. Expert pruning is an additional research direction. MoE, pruning, residency sets, weight streaming and the automatic cluster design below remain planned. The CLI already provides chat and text HTTP/SSE serving. The source tree also has an [experimental explicit-range TCP layer pipeline](CLUSTER.md), verified with local worker processes; physical Thunderbolt and RDMA remain untested. The speed and memory targets below are not validated product claims.
 
 ---
 
@@ -46,7 +46,7 @@ roton-cli ──▶ roton-server ──▶ roton-moe ──▶ roton-metal ─�
           └──▶ roton-cluster ───────────────────────────────▶ roton-core
 ```
 
-`roton-core` has zero platform-specific code so parsers, planners, tokenizers, and cluster coordinators can also compile and test cleanly on Linux CI or remote dev hosts.
+`roton-core` keeps Metal bindings out of its parsers, planners and tokenizers; its mmap implementation uses POSIX APIs. Core tests also run on Linux CI. The current cluster CLI links Metal and runs on macOS.
 
 ---
 

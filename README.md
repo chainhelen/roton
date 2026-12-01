@@ -190,19 +190,29 @@ roton startup probe (MTLDevice + NSProcessInfo)
   └── macOS 13–15 (any M-series)   ──▶ Metal 3 `simdgroup_matrix` universal fallback
 ```
 
+## Experimental multi-worker inference (source build)
+
+The source tree includes `roton cluster worker`, `run` and `verify`: contiguous
+layer partitioning, per-worker weights/KV caches and persistent TCP transport.
+On one M5 Pro, two worker processes running Qwen3-0.6B matched **88/88 generated
+token IDs** with the single-process runner. Physical multi-Mac Thunderbolt and
+RDMA have not been validated. This preview is not in the v0.6.0 release binary.
+
+[Run the two-worker check and inspect raw results →](docs/CLUSTER.md)
+
 ## Architecture & Roadmap
 
 ```text
 crates/
 ├── roton-core/      # GGUF v2/v3 zero-copy mmap loader, BPE/SentencePiece tokenizer, quant layouts, memory planner
 ├── roton-metal/     # Persistent Metal 3 & Metal 4/MPP engine, GPU kernels, GgufRunner
-└── roton-cli/       # Single-binary `roton` CLI (`info`, `plan`, `bench`, `inspect`, `run`, `chat`, `serve`)
+└── roton-cli/       # Single-binary `roton` CLI (`info`, `plan`, `bench`, `inspect`, `run`, `chat`, `serve`, experimental `cluster`)
 ```
 
 Planned crates as milestones land:
 - `roton-moe` — Top-K expert routing, hot-expert residency cache, online domain expert pruning
 - `roton-server` — Extract the existing CLI HTTP server and add multi-session cache management / tool support
-- `roton-cluster` — Heterogeneous multi-Mac Thunderbolt clustering (mDNS discovery + weighted sharding + TB5 RDMA)
+- `roton-cluster` — Extract the experimental CLI pipeline; future discovery, weighted sharding and an independently validated TB5 RDMA backend
 
 Read the full technical design in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** and milestone plan in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 

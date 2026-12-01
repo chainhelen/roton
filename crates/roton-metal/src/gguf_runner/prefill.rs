@@ -144,7 +144,8 @@ impl GgufRunner {
             let pos = start_pos + rel;
             let rows = tokens.len();
             for (row, &token) in tokens.iter().enumerate() {
-                let off = self.emb_offset + token as usize * self.emb_row_bytes;
+                let off = self.emb_offset.ok_or("missing input embeddings")?
+                    + token as usize * self.emb_row_bytes;
                 dequantize_row_to_f32(
                     self.emb_dtype,
                     &self.mapped.mmap.as_slice()[off..off + self.emb_row_bytes],
@@ -284,12 +285,12 @@ impl GgufRunner {
                     n_rows: 1,
                     dim: d as u32,
                     eps: cfg.rms_norm_eps,
-                    w_byte_offset: self.output_norm_off,
+                    w_byte_offset: self.output_norm_off.ok_or("missing output norm")?,
                 },
             )?;
             self.dispatch_proj(
                 ctx,
-                self.lm_head,
+                self.lm_head.ok_or("missing LM head")?,
                 cfg.vocab_size,
                 d,
                 &state.x_norm,

@@ -1,0 +1,365 @@
+{
+  "timestamp_utc": "2026-12-01T07:57:09.382824+00:00",
+  "scope": "two processes on one Mac; loopback TCP; not Thunderbolt or RDMA",
+  "layers": 28,
+  "split": 14,
+  "checks": [
+    "parity-0",
+    "parity-1",
+    "parity-2",
+    "reversed-ranges",
+    "missing-final-range",
+    "duplicate-address",
+    "wrong-token",
+    "context-overflow",
+    "out-of-order-position",
+    "invalid-token",
+    "oversized-frame",
+    "partial-frame-disconnect",
+    "reconnected"
+  ],
+  "worker_rss_snapshot_kib": [
+    "74879  85664",
+    "74880  82912"
+  ],
+  "reports": [
+    {
+      "protocol": 1,
+      "transport": "tcp",
+      "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "prompt_tokens": 13,
+      "generated_tokens": [
+        151667,
+        198,
+        32313,
+        11,
+        279,
+        1196,
+        374,
+        10161,
+        911,
+        279,
+        6722,
+        315,
+        9625,
+        13,
+        358,
+        1184,
+        311,
+        1281,
+        2704,
+        358,
+        19091,
+        279,
+        4396,
+        4226
+      ],
+      "reference_tokens": [
+        151667,
+        198,
+        32313,
+        11,
+        279,
+        1196,
+        374,
+        10161,
+        911,
+        279,
+        6722,
+        315,
+        9625,
+        13,
+        358,
+        1184,
+        311,
+        1281,
+        2704,
+        358,
+        19091,
+        279,
+        4396,
+        4226
+      ],
+      "exact_token_parity": true,
+      "prefill_ms": 97.378,
+      "decode_steps": 23,
+      "decode_ms": 108.665,
+      "application_wire_bytes": 296232,
+      "workers": [
+        {
+          "address": "127.0.0.1:55270",
+          "layers": [
+            0,
+            14
+          ],
+          "weights_bytes": 258106368,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        },
+        {
+          "address": "127.0.0.1:55271",
+          "layers": [
+            14,
+            28
+          ],
+          "weights_bytes": 260273152,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        }
+      ]
+    },
+    {
+      "protocol": 1,
+      "transport": "tcp",
+      "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "prompt_tokens": 22,
+      "generated_tokens": [
+        151667,
+        198,
+        106287,
+        3837,
+        20002,
+        104029,
+        11622,
+        105321,
+        104136,
+        100984,
+        99854,
+        100252,
+        24339,
+        1773,
+        101140,
+        3837,
+        35946,
+        85106,
+        81167,
+        100984,
+        99854,
+        100252,
+        24339,
+        105166
+      ],
+      "reference_tokens": [
+        151667,
+        198,
+        106287,
+        3837,
+        20002,
+        104029,
+        11622,
+        105321,
+        104136,
+        100984,
+        99854,
+        100252,
+        24339,
+        1773,
+        101140,
+        3837,
+        35946,
+        85106,
+        81167,
+        100984,
+        99854,
+        100252,
+        24339,
+        105166
+      ],
+      "exact_token_parity": true,
+      "prefill_ms": 96.689,
+      "decode_steps": 23,
+      "decode_ms": 118.597,
+      "application_wire_bytes": 370266,
+      "workers": [
+        {
+          "address": "127.0.0.1:55270",
+          "layers": [
+            0,
+            14
+          ],
+          "weights_bytes": 258106368,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        },
+        {
+          "address": "127.0.0.1:55271",
+          "layers": [
+            14,
+            28
+          ],
+          "weights_bytes": 260273152,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        }
+      ]
+    },
+    {
+      "protocol": 1,
+      "transport": "tcp",
+      "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "prompt_tokens": 17,
+      "generated_tokens": [
+        151667,
+        198,
+        32313,
+        11,
+        358,
+        1184,
+        311,
+        3270,
+        264,
+        33789,
+        729,
+        429,
+        11367,
+        1378,
+        25780,
+        13,
+        6771,
+        752,
+        1744,
+        911,
+        1246,
+        311,
+        5486,
+        419
+      ],
+      "reference_tokens": [
+        151667,
+        198,
+        32313,
+        11,
+        358,
+        1184,
+        311,
+        3270,
+        264,
+        33789,
+        729,
+        429,
+        11367,
+        1378,
+        25780,
+        13,
+        6771,
+        752,
+        1744,
+        911,
+        1246,
+        311,
+        5486,
+        419
+      ],
+      "exact_token_parity": true,
+      "prefill_ms": 79.291,
+      "decode_steps": 23,
+      "decode_ms": 112.399,
+      "application_wire_bytes": 329136,
+      "workers": [
+        {
+          "address": "127.0.0.1:55270",
+          "layers": [
+            0,
+            14
+          ],
+          "weights_bytes": 258106368,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        },
+        {
+          "address": "127.0.0.1:55271",
+          "layers": [
+            14,
+            28
+          ],
+          "weights_bytes": 260273152,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        }
+      ]
+    },
+    {
+      "protocol": 1,
+      "transport": "tcp",
+      "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "prompt_tokens": 7,
+      "generated_tokens": [
+        330,
+        5501,
+        1492,
+        752,
+        448,
+        419,
+        3491,
+        13,
+        358,
+        1184,
+        311,
+        1477,
+        279,
+        1372,
+        315,
+        3204
+      ],
+      "reference_tokens": [
+        330,
+        5501,
+        1492,
+        752,
+        448,
+        419,
+        3491,
+        13,
+        358,
+        1184,
+        311,
+        1477,
+        279,
+        1372,
+        315,
+        3204
+      ],
+      "exact_token_parity": true,
+      "prefill_ms": 232.303,
+      "decode_steps": 15,
+      "decode_ms": 74.075,
+      "application_wire_bytes": 181036,
+      "workers": [
+        {
+          "address": "127.0.0.1:55270",
+          "layers": [
+            0,
+            14
+          ],
+          "weights_bytes": 258106368,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        },
+        {
+          "address": "127.0.0.1:55271",
+          "layers": [
+            14,
+            28
+          ],
+          "weights_bytes": 260273152,
+          "kv_bytes": 58720256,
+          "max_context": 512
+        }
+      ]
+    }
+  ],
+  "hardware": {
+    "chip": "Apple M5 Pro",
+    "memory_gib": 48,
+    "macos": "26.6.2"
+  },
+  "source_base_commit": "1a86c9e24a618250edbfcb2cb9970324b0068651",
+  "source_note": "Base commit plus experimental TCP layer-pipeline changes in this pull request.",
+  "prompts": [
+    "The capital of France is",
+    "用一句话解释什么是矩阵乘法。",
+    "Write a Rust function that adds two integers.",
+    "A different prompt after malformed clients:"
+  ],
+  "binary_sha256": "01020f297756b5c45268e445040bc750f012609b915de558100fa9cfefdce83a"
+}

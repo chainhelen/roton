@@ -20,6 +20,12 @@
 - **在自己的 Mac 上做实验**：比较 Metal 3 与可用的 Metal 4 / MPP 路径，再运行真实模型，观察量化权重 Decode 和分块 Prefill。
 - **使用现有命令**：`run`、交互式 `chat` 和本地文本 HTTP/SSE `serve`。v0.6.0 增加了 GEMV 优化，以及聊天和服务中的内存 KV 前缀复用。
 
+## 实验性多 worker 推理（源码构建）
+
+源码新增 `roton cluster worker / run / verify`：按连续层切分权重与 KV 缓存，通过持久 TCP 连接传递中间向量。单台 M5 Pro 上两个独立进程运行 Qwen3-0.6B，**88/88 个生成 token ID 与单机完全一致**。尚未验证两台 Mac 的雷电链路，也没有 RDMA；v0.6.0 发布二进制尚不包含这些命令。
+
+[双 worker 运行方法、原始数据与验证边界](docs/CLUSTER.md)。
+
 ## 快速开始
 
 ### 1. 先测 GPU，不用下载模型
