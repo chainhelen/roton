@@ -21,6 +21,7 @@ body:
       options:
         - "Read the README, did not install / 看了介绍，未安装"
         - "Installation or startup failed / 安装或启动失败"
+        - "One-command demo completed / 一键演示已完成"
         - "GPU benchmark completed / 已完成 GPU 测试"
         - "Model generation worked / 已得到模型输出"
         - "Tried chat or HTTP / 已试用聊天或 HTTP"
@@ -36,7 +37,7 @@ body:
     id: result
     attributes:
       label: Command, result or blocker / 命令、结果或阻碍
-      description: Include the model filename and command when relevant. Remove private prompts and local paths before sharing logs.
+      description: "The one-command demo saves ~/Library/Caches/roton/demo/v0.6.0/last-run.txt (or under ROTON_DEMO_DIR). You may paste it here after removing private prompts and local paths. Nothing is uploaded automatically. / 一键演示会在缓存目录保存 last-run.txt，检查并去除私人内容后可粘贴；不会自动上传。"
       render: text
   - type: textarea
     id: repeat-use

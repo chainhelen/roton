@@ -2,7 +2,7 @@
 
 # roton — Apple Silicon 上的 Rust + Metal 推理引擎
 
-**跑一个 GGUF 模型，比较 Metal 算子，沿着 Rust 源码看懂推理。**
+**从 GGUF 权重到本地回答，沿着 Rust 与 Metal 看懂推理。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -20,7 +20,32 @@
 - **在自己的 Mac 上做实验**：比较 Metal 3 与可用的 Metal 4 / MPP 路径，再运行真实模型，观察量化权重 Decode 和分块 Prefill。
 - **使用现有命令**：`run`、交互式 `chat` 和本地文本 HTTP/SSE `serve`。v0.6.0 增加了 GEMV 优化，以及聊天和服务中的内存 KV 前缀复用。
 
+<a href="docs/FIRST_RUN.md#one-command-demo"><img src="docs/assets/first-answer.svg" alt="v0.6.0 在 M5 Pro 上运行 Qwen3-0.6B 的真实输出：空 thinking 块后，用一句话解释 GPU 的作用。" width="840"></a>
+
 ## 快速开始
+
+### 一条命令，得到本地模型回答
+
+在 **Apple Silicon Mac** 的终端中复制运行：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/try.sh | sh
+```
+
+[演示脚本](try.sh)会下载 **v0.6.0 程序及 Qwen3-0.6B Q4_K_M 模型（约 397 MB）**，按固定 SHA256 校验，然后让模型用一句话解释 GPU。无需安装 Rust、Python、Xcode 或配置 PATH。运行结束后会打印可直接复制的聊天命令。
+
+文件缓存在 `~/Library/Caches/roton/demo/v0.6.0`，再次运行会复用校验通过的文件。`last-run.txt` 在本地记录设备、命令、输出和错误，**不会自动上传**。运行脚本时可用 `ROTON_DEMO_DIR` 指定其他缓存目录；删除该目录即可移除演示。
+
+**只想先测 GPU？** 下面只下载约 360 KB 的发布压缩包，运行内置算子测试：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/try.sh | sh -s -- --gpu-only
+```
+
+[已记录的输出与验证](docs/FIRST_RUN.md#one-command-demo) · [反馈结果或阻碍](https://github.com/chainhelen/roton/issues/new?template=first-run.yml)
+
+<details>
+<summary>长期安装，或自己执行下载与推理命令</summary>
 
 ### 1. 先测 GPU，不用下载模型
 
@@ -53,7 +78,11 @@ roton run Qwen3-0.6B-Q4_K_M.gguf \
 
 继续对话可运行 `roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64`，输入 `/clear` 清空上下文，`/exit` 退出。需要 HTTP 文本接口时，见[服务启动与 curl 示例](docs/HTTP_SERVER.md)。
 
+</details>
+
 **试过以后，欢迎[告诉我们你想做什么、实际发生了什么、是否还会再用](https://github.com/chainhelen/roton/issues/new?template=first-run.yml)。** 安装失败和不支持的机器同样值得反馈，不必先跑完整套性能测试。
+
+如果它对你的 Rust/Metal 实验有用，欢迎 **Star 收藏，方便下次找到**。
 
 <details>
 <summary>手动安装、PATH 与源码构建</summary>

@@ -2,7 +2,7 @@
 
 # roton — Rust + Metal inference for Apple Silicon
 
-**Run a GGUF model. Compare Metal kernels. Follow the Rust code.**
+**From GGUF weights to a local answer — in Rust and Metal.**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -20,7 +20,32 @@
 - **Experiment on your Mac:** compare Metal 3 and supported Metal 4 / MPP paths, then try packed-weight decode and chunked prefill on a real model.
 - **Use the current CLI:** `run`, interactive `chat`, and a local text-only HTTP/SSE `serve`. v0.6.0 adds GEMV optimizations and in-memory KV prefix reuse in chat/server sessions.
 
+<a href="docs/FIRST_RUN.md#one-command-demo"><img src="docs/assets/first-answer.svg" alt="Actual v0.6.0 Qwen3-0.6B output on M5 Pro: A GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data. Includes an empty thinking block." width="840"></a>
+
 ## Quick Start
+
+### One command → one local answer
+
+On an **Apple Silicon Mac**, copy this into Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/try.sh | sh
+```
+
+The [demo script](try.sh) downloads the **v0.6.0 binary + Qwen3-0.6B Q4_K_M (about 397 MB)**, verifies their pinned SHA256 hashes, and asks the model to explain a GPU. No Rust, Python, Xcode or PATH setup. It prints a ready-to-copy command to continue chatting.
+
+Files are cached in `~/Library/Caches/roton/demo/v0.6.0`; a repeat run reuses verified files. `last-run.txt` records the device, command, output and errors locally; **nothing is uploaded**. Set `ROTON_DEMO_DIR` when running the script to choose another cache directory. Remove that directory to remove the demo.
+
+**Prefer a small GPU-only trial?** This downloads only the approximately 360 KB release archive and runs the built-in kernel benchmark:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/try.sh | sh -s -- --gpu-only
+```
+
+[Recorded output and validation](docs/FIRST_RUN.md#one-command-demo) · [Report a result or blocker](https://github.com/chainhelen/roton/issues/new?template=first-run.yml)
+
+<details>
+<summary>Install permanently or run the model commands yourself</summary>
 
 ### 1. Test your GPU — no model download
 
@@ -53,7 +78,11 @@ This small model checks installation and text generation. The recorded run retur
 
 For an interactive session, use `roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64` (`/clear` starts over, `/exit` quits). For local HTTP text generation, follow the [server and curl examples](docs/HTTP_SERVER.md).
 
+</details>
+
 **Tried it?** [Tell us what you wanted to do, what happened, and whether you would use it again](https://github.com/chainhelen/roton/issues/new?template=first-run.yml). Failed installations and unsupported Macs are useful reports too. You do not need to run a full benchmark suite.
+
+Useful for your Rust/Metal experiments? **Star this repository to keep it handy.**
 
 <details>
 <summary>Manual installation, PATH and source builds</summary>
