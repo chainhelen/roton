@@ -1,0 +1,45 @@
+name: First-run feedback / 首次试用反馈
+description: Share a successful run, a blocker, or a reason you would not use roton again.
+title: "[First run] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying roton. A failed run is useful feedback too; no full benchmark suite is needed.
+        感谢试用。安装失败、机器不支持、找不到适用场景都可以反馈，不必跑完整套测试。
+  - type: textarea
+    id: intended-use
+    attributes:
+      label: What were you trying to do? / 你想用它做什么？
+      placeholder: "For example: compare Metal kernels, inspect Rust inference code, or run a local text endpoint."
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: How far did you get? / 进行到了哪一步？
+      options:
+        - "Read the README, did not install / 看了介绍，未安装"
+        - "Installation or startup failed / 安装或启动失败"
+        - "GPU benchmark completed / 已完成 GPU 测试"
+        - "Model generation worked / 已得到模型输出"
+        - "Tried chat or HTTP / 已试用聊天或 HTTP"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Mac and roton version / 机器与版本
+      description: Paste `roton info` if it runs; otherwise chip and macOS version are enough.
+      render: text
+  - type: textarea
+    id: result
+    attributes:
+      label: Command, result or blocker / 命令、结果或阻碍
+      description: Include the model filename and command when relevant. Remove private prompts and local paths before sharing logs.
+      render: text
+  - type: textarea
+    id: repeat-use
+    attributes:
+      label: Would you use it again? Why? / 是否还会再用，为什么？
+      description: A concrete task or a reason to keep using another tool helps us choose what to work on.

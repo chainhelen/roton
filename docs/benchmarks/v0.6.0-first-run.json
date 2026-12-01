@@ -1,0 +1,74 @@
+{
+  "measured_at_utc": "2026-12-01T06:28:27.595580+00:00",
+  "kind": "first-run smoke check, not a repeated performance comparison",
+  "device": "roton 0.6.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)",
+  "macos": "26.6.2",
+  "binary_sha256": "ca946f29259a96f422090e534156e2870386b34f56affc6672e6665b869ab152",
+  "model": "Qwen3-0.6B-Q4_K_M.gguf",
+  "model_revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+  "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+  "model_bytes": 396705472,
+  "kernel_command": "roton bench 2048 2048 2048",
+  "kernel_output": "[Prefill GEMM] (2048x2048 * 2048x2048) on Apple M5 Pro (Apple10)\n  Metal 3 (simdgroup_matrix)      gpu=  4.36 ms    3.94 TFLOPS\n  Metal 4 / MPP FP16 (matmul2d)   gpu=  1.06 ms   16.27 TFLOPS  (4.12x vs M3, diff=6.26e-7)\n  Metal 4 / MPP W8A16 (int8)      gpu=  1.13 ms   15.21 TFLOPS  (3.86x vs M3)\n\n[Decode GEMV Bandwidth] (14336x4096, single-token decode)\n  Q8_0 GEMV (unified memory)      gpu= 0.274 ms   227.9 GB/s\n  Q4_0 GEMV (unified memory)      gpu= 0.137 ms   241.2 GB/s\n  Q4_K GEMV (8-lane/block)        gpu= 0.155 ms   213.3 GB/s\n  Q6_K GEMV (8-lane/block)        gpu= 0.176 ms   274.7 GB/s\n",
+  "run_command": "roton run Qwen3-0.6B-Q4_K_M.gguf 'Reply with one sentence explaining what a GPU does. /no_think' --chat --temp 0 --max-tokens 128 --max-ctx 512 --prefill-batch 64",
+  "run_output": "<think>\n\n</think>\n\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\n",
+  "run_stats": "[roton] prefill: 22 tok (301.1 tok/s) | generated: 24 tok | decode: 24 steps (184.1 steps/s)\n[roton] prefill backend: Metal 4 / MPP FP16 (matmul2d) | batch: 64 | scratch: 19.68 MiB | prefill: 73.05 ms\n",
+  "chat": {
+    "input": "Reply with OK only. /no_think\nReply with YES only. /no_think\n/exit\n",
+    "output": "\n> <think>\n\n</think>\n\nOK.\n\n> <think>\n\n</think>\n\nYES.\n\n> ",
+    "stats": "roton 0.6.0 chat \u2014 Qwen3-0.6B-Q4_K_M.gguf (28L \u00d7 d=1024, heads=16/8, hd=128). Type /exit or /clear.\n[roton] prefill: 17 tok (cached 0, 236.3 tok/s) | decode: 6 steps (232.4 steps/s)\n[roton] prefill: 44 tok (cached 18, 809.8 tok/s) | decode: 6 steps (162.6 steps/s)\n",
+    "cached_prompt_tokens": [
+      0,
+      18
+    ]
+  },
+  "http": {
+    "health": {
+      "status": "ok",
+      "version": "0.6.0",
+      "model": "qwen3-local"
+    },
+    "checks": [
+      {
+        "endpoint": "/v1/chat/completions",
+        "stream": false,
+        "response": "{\"id\":\"chatcmpl-roton-2\",\"object\":\"chat.completion\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"<think>\\n\\n</think>\\n\\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":22,\"completion_tokens\":24,\"total_tokens\":46}}"
+      },
+      {
+        "endpoint": "/v1/chat/completions",
+        "stream": false,
+        "response": "{\"id\":\"chatcmpl-roton-3\",\"object\":\"chat.completion\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"<think>\\n\\n</think>\\n\\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":22,\"completion_tokens\":24,\"total_tokens\":46}}"
+      },
+      {
+        "endpoint": "/v1/messages",
+        "stream": false,
+        "response": "{\"id\":\"msg_roton_4\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen3-local\",\"content\":[{\"type\":\"text\",\"text\":\"<think>\\n\\n</think>\\n\\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":22,\"output_tokens\":24}}"
+      },
+      {
+        "endpoint": "/v1/chat/completions",
+        "stream": true,
+        "response": "data: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<think>\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\n\\n\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"</think>\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\n\\n\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" GPU\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" is\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" a\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" powerful\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" computing\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" device\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" that\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" acceler\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ates\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" complex\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" tasks\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" by\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" parallel\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"izing\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" the\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" processing\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" of\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" data\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\".\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-roton-5\",\"object\":\"chat.completion.chunk\",\"created\":1796106508,\"model\":\"qwen3-local\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+      },
+      {
+        "endpoint": "/v1/messages",
+        "stream": true,
+        "response": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_roton_6\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"qwen3-local\",\"stop_reason\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"<think>\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\n\\n\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"</think>\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\n\\n\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" GPU\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" is\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" a\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" powerful\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" computing\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" device\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" that\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" acceler\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ates\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" complex\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" tasks\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" by\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" parallel\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"izing\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" the\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" processing\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" of\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" data\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\".\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":24}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      }
+    ],
+    "identical_greedy_reply_on_repeated_openai_request": true,
+    "request_stats": [
+      "[serve] POST /v1/chat/completions | prefill 22 tok (cached 0, 314.6 tok/s) | decode 24 steps (182.6 steps/s)",
+      "[serve] POST /v1/chat/completions | prefill 22 tok (cached 21, 242.9 tok/s) | decode 24 steps (183.3 steps/s)",
+      "[serve] POST /v1/messages | prefill 22 tok (cached 21, 194.3 tok/s) | decode 24 steps (185.5 steps/s)",
+      "[serve] POST /v1/chat/completions (stream) | prefill 22 tok (cached 21, 235.3 tok/s) | decode 24 steps (191.6 steps/s)",
+      "[serve] POST /v1/messages (stream) | prefill 22 tok (cached 21, 188.9 tok/s) | decode 24 steps (196.6 steps/s)"
+    ],
+    "cached_prompt_tokens": [
+      0,
+      21,
+      21,
+      21,
+      21
+    ]
+  }
+}

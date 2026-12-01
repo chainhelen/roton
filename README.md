@@ -1,37 +1,106 @@
 <div align="center">
 
-# roton — Rust + Metal LLM inference for Apple Silicon
+# roton — Rust + Metal inference for Apple Silicon
 
-**Run GGUF models locally on your Mac with a single binary.**
+**Run a GGUF model. Compare Metal kernels. Follow the Rust code.**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE-MIT)
-[![Platform: Apple Silicon](https://img.shields.io/badge/Platform-Apple%20Silicon%20(M1--M5)-black.svg)](#hardware-dispatch)
+[![Platform: Apple Silicon](https://img.shields.io/badge/Platform-Apple%20Silicon-black.svg)](#hardware-dispatch)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](Cargo.toml)
 
-<br><br>
-<img src="docs/assets/m5-benchmark.svg" alt="roton Apple M5 Pro Metal 4 MPP vs Metal 3 Benchmarks" width="840">
+[Try it](#quick-start) · [Measurements](#measured-performance) · [Report your first run](https://github.com/chainhelen/roton/issues/new?template=first-run.yml)
 
 </div>
 
----
+`roton` is an experimental inference engine for developers exploring **Rust, GGUF and Apple GPU kernels**. It maps model weights into Metal buffers and ships as a macOS arm64 binary, with no external Rust crates and no Rust, Python or Xcode installation needed to run it.
 
-`roton` is an experimental **Rust and Metal local LLM inference engine for Apple Silicon Macs**. It memory-maps GGUF weights into Metal buffers and ships as a prebuilt macOS arm64 binary, needing no Cargo, Rust, Python, Xcode, or dependencies beyond macOS system libraries.
+- **Inspect the whole path:** [load GGUF weights](crates/roton-core/src), [run the model](crates/roton-metal/src/gguf_runner.rs), and [read the GPU kernels](crates/roton-metal/shaders).
+- **Experiment on your Mac:** compare Metal 3 and supported Metal 4 / MPP paths, then try packed-weight decode and chunked prefill on a real model.
+- **Use the current CLI:** `run`, interactive `chat`, and a local text-only HTTP/SSE `serve`. v0.6.0 adds GEMV optimizations and in-memory KV prefix reuse in chat/server sessions.
 
-v0.5.0 adds **`roton serve`: text-generation endpoints shaped like OpenAI `/v1/chat/completions` and Anthropic `/v1/messages`, including SSE streaming**, and one-line **`install.sh`**. The server has no external Rust dependencies. It supports a limited text-only API subset; **tool calling and end-to-end Claude Code / OpenCode compatibility are not verified**. See the [HTTP quick start and supported scope](docs/HTTP_SERVER.md).
+## Quick Start
 
-This builds on v0.4.0's **dense Qwen2 / Qwen2.5 and Qwen3 GGUF support** (NeoX RoPE, Q/K/V biases, explicit `head_dim` where `q_dim != hidden_size`, and per-head QK-Norm across both decode and chunked Metal 3 / MPP prefill), **temperature + top-p sampling** (`--temp`, `--top-p`, `--seed`), **ChatML / Llama-3 special-token formatting** (`--chat`), and an **interactive `roton chat` terminal REPL**.
+### 1. Test your GPU — no model download
 
-Tested end-to-end on real GGUF checkpoints: **SmolLM2-135M-Instruct** (`Q8_0`, `Q4_K_M`, `Q5_K_M`, `Q5_K_S`), **Qwen2.5-0.5B-Instruct** (`Q4_K_M`), **Qwen3-0.6B** (`Q4_K_M`), and **Qwen3-1.7B** (`Q4_K_M`). Enable chunked prompt prefill with `--prefill-batch 64`; sequential prefill remains the default for `roton run` (`roton chat` defaults to batch 64).
+On an **Apple Silicon Mac**, install the release binary and run its built-in kernel benchmark:
 
-The first stage focuses on a single Mac. **Version 2 is planned to connect multiple Macs over Thunderbolt**, combining their memory to run larger models. MoE expert profiling and pruning are research directions, not shipped capabilities.
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+roton bench 2048 2048 2048
+```
 
-> Named after the *roton* quasiparticle in Landau's theory of superfluidity.
+The installer verifies the release checksum. `info` prints your GPU and backend; `bench` prints GEMM latency/TFLOPS and quantized GEMV bandwidth. MPP results appear only where the pipeline is available. These are kernel measurements, not chatbot tokens/second or a comparison with another engine.
 
-> Timing note: current CLI decode throughput counts forward steps after prefill (including a stop-token prediction) and excludes streaming output time. The first output token is predicted during prefill.
+[Verified v0.6.0 output and exact test conditions](docs/FIRST_RUN.md). The build targets macOS 13+; CI covers macOS 15 and the recorded real-model check used macOS 26. Other machines still need testing.
 
-## Measured Performance (Apple M5 Pro · Apple10 · macOS 26)
+### 2. Generate your first answer
+
+Download Qwen3-0.6B Q4_K_M (about **397 MB**) and run a short, deterministic request:
+
+```sh
+curl -fL --retry 2 -o Qwen3-0.6B-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf
+roton run Qwen3-0.6B-Q4_K_M.gguf \
+  "Reply with one sentence explaining what a GPU does. /no_think" \
+  --chat --temp 0 --max-tokens 128 --max-ctx 512 --prefill-batch 64
+```
+
+This small model checks installation and text generation. The recorded run returned a sentence beginning “A GPU is a powerful computing device…” after an empty `<think>` block. Output and speed can vary with backend and release. The [first-run report](docs/FIRST_RUN.md) includes the model hash, full answer and command output.
+
+For an interactive session, use `roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64` (`/clear` starts over, `/exit` quits). For local HTTP text generation, follow the [server and curl examples](docs/HTTP_SERVER.md).
+
+**Tried it?** [Tell us what you wanted to do, what happened, and whether you would use it again](https://github.com/chainhelen/roton/issues/new?template=first-run.yml). Failed installations and unsupported Macs are useful reports too. You do not need to run a full benchmark suite.
+
+<details>
+<summary>Manual installation, PATH and source builds</summary>
+
+```sh
+(
+set -eu
+mkdir -p /tmp/roton-install "$HOME/.local/bin"
+cd /tmp/roton-install
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+tar -xzf roton-macos-arm64.tar.gz
+install -m 755 roton "$HOME/.local/bin/roton"
+)
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+```
+
+Add the PATH line to `~/.zshrc` for future terminals. Releases are not Apple-notarized; if macOS blocks execution, review it through Privacy & Security. Do not disable system protections.
+
+Only source builds need Rust and Apple Command Line Tools:
+
+```sh
+git clone https://github.com/chainhelen/roton
+cd roton
+cargo build --release --locked
+./target/release/roton info
+```
+
+</details>
+
+## Measured Performance
+
+| Evidence | Version | What it establishes |
+|---|---|---|
+| [First-run checks and raw output](docs/FIRST_RUN.md) | v0.6.0 | Release installation, kernel execution, a Qwen3-0.6B answer, chat prefix reuse and text HTTP/SSE smoke checks on one M5 Pro. |
+| [Qwen3-1.7B repeated prefill](docs/QWEN3_BENCHMARKS.md) | v0.5.0 | 30 measured runs; 1.18–1.49× MPP vs Metal 3 across three input lengths, within roton. |
+| [Pinned llama.cpp comparison](docs/REFERENCE_BENCHMARKS.md) | v0.3.0 | On the tested SmolLM2 model, llama.cpp had faster model-side prefill and decode. This is not a v0.6.0 comparison. |
+
+<img src="docs/assets/m5-benchmark.svg" alt="Versioned roton measurements: v0.6.0 kernel smoke and v0.5.0 Qwen3 prefill, both comparing roton paths" width="840">
+
+The chart separates kernel throughput from model prefill, and labels each version. **There is no verified v0.6.0 performance advantage over llama.cpp or MLX.** Decode throughput in CLI logs counts forward steps after prefill and excludes streaming output time.
+
+<details>
+<summary>Earlier model measurements</summary>
+
 
 ### Qwen2.5 & Qwen3 end-to-end smoke measurements (`v0.4.0`)
 
@@ -72,83 +141,7 @@ All three paths produced the same 16-token continuation for these inputs. FP16 p
 
 A [separate pinned llama.cpp Metal comparison](docs/REFERENCE_BENCHMARKS.md) now includes decode and whole-command latency on the same model and prompts. **llama.cpp was faster in model-side prefill and decode in every tested configuration.** The five configurations produced matching 32-token output text on these three inputs; this is not general model parity.
 
-### Microbenchmarks (`roton bench`, runtime-compiled MSL vs CPU ref)
-
-| Workload / Kernel Path | Shape | GPU Time | Throughput / Bandwidth | Speedup | Parity |
-|---|---|---:|---:|---:|---:|
-| Prefill · Metal 3 (`simdgroup_matrix`, M1–M5 fallback) | 2048 × 2048 × 2048 | 4.08 ms | 4.21 TFLOPS | 1.00× | CPU ref |
-| **Prefill · Metal 4 / MPP FP16 (`matmul2d`)** | 2048 × 2048 × 2048 | **1.06 ms** | **16.14 TFLOPS** | **3.84×** | `6.26e-7` |
-| **Prefill · Metal 4 / MPP W8A16 (`half × int8`)** | 2048 × 2048 × 2048 | **1.07 ms** | **16.12 TFLOPS** | **3.83×** | `< 1e-2` |
-| **Decode · `Q4_0` GEMV (unified memory)** | 14336 × 4096 | **0.121 ms** | **273.6 GB/s** | — | `< 1e-4` |
-| **Decode · `Q8_0` GEMV (`float4` vectorized)** | 14336 × 4096 | **0.246 ms** | **253.9 GB/s** | +62% | `< 1e-4` |
-| **Decode · `Q4_K` GEMV (8-lane/superblock)** | 14336 × 4096 | **0.139 ms** | **237.4 GB/s** | +81% | `< 1e-4` |
-| **Decode · `Q6_K` GEMV (8-lane/superblock)** | 14336 × 4096 | **0.209 ms** | **231.0 GB/s** | +43% | `< 1e-4` |
-
-## Quick Start
-
-Install the prebuilt Apple Silicon binary (the script verifies `SHA256SUMS`):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-roton info
-```
-
-Then download a model using the commands below. The installer does not download model weights.
-
-### Manual installation
-
-Download the Apple Silicon binary directly — **no Cargo, Rust, or Xcode required**. The build targets macOS 13+; CI checks macOS 15, and real-model inference has been tested on macOS 26.
-
-```bash
-(
-set -eu
-mkdir -p /tmp/roton-install "$HOME/.local/bin"
-cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/SHA256SUMS
-shasum -a 256 -c SHA256SUMS
-# Continue only if the checksum passes
-tar -xzf roton-macos-arm64.tar.gz
-install -m 755 roton "$HOME/.local/bin/roton"
-)
-export PATH="$HOME/.local/bin:$PATH"
-roton info
-```
-
-Add the PATH line to `~/.zshrc` to use `roton` in new terminals. Releases are not yet Apple-notarized; if macOS blocks execution, review it through Privacy & Security rather than disabling system protections.
-
-Download the example model and run it:
-
-```bash
-curl -fL -o SmolLM2-135M-Instruct-Q8_0.gguf \
-  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
-roton run SmolLM2-135M-Instruct-Q8_0.gguf \
-  "The capital of France is" --max-tokens 64 --max-ctx 256
-
-# Or chat interactively with Qwen3-0.6B / Qwen2.5-0.5B-Instruct:
-curl -fL -o Qwen3-0.6B-Q4_K_M.gguf \
-  https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf
-roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64
-
-# Or start the experimental text-generation HTTP server:
-roton serve Qwen3-0.6B-Q4_K_M.gguf --port 8080 --prefill-batch 64
-
-roton bench 2048 2048 2048
-```
-
-Use another terminal for the [curl request examples](docs/HTTP_SERVER.md). The server command stays in the foreground until stopped.
-
-### Developers: build from source
-
-Rust and Apple Command Line Tools are needed only when building from source.
-
-```bash
-git clone https://github.com/chainhelen/roton
-cd roton
-cargo build --release --locked
-./target/release/roton info
-```
+</details>
 
 ## Current Support Scope & Limitations (`v0.6.0`)
 
@@ -158,9 +151,9 @@ cargo build --release --locked
   - Zero-copy `mmap` → Metal `newBufferWithBytesNoCopy`, built-in GGUF BPE / SentencePiece tokenizer, and single-command-buffer per-token GPU execution.
 - **Current limitations:**
   - **HTTP support is text-only.** Tools, tool results and image blocks are not supported; unsupported fields may be silently ignored. Stop reasons are not yet accurate for token-limit termination. Endpoint shape alone does not establish coding-agent compatibility.
-  - **Single-session KV prefix cache** in `roton serve` reuses the longest common prompt prefix across sequential turns (multi-slot concurrent `kv_park` is planned).
+  - **In-memory KV prefix reuse** in `roton chat` and `roton serve` reuses a common token prefix across sequential requests. The server holds one shared cache; it has no per-user session slots or disk persistence. `/clear` resets terminal chat; restarting resets the server cache.
   - **Sequential prefill by default**; chunked FP16 prefill is opt-in and can change numerical rounding and generated tokens.
-  - **MoE (`Qwen3.6` / `LFM2.5`), GLM-5.x** native runners, and tool-calling JSON grammar / persistent KV prefix caching across HTTP requests are planned milestones.
+  - **MoE (`Qwen3.6` / `LFM2.5`), GLM-5.x** native runners, and tool-calling JSON grammar and multi-session KV cache management are planned milestones.
 
 ## Chunked prompt prefill
 
@@ -208,7 +201,7 @@ crates/
 
 Planned crates as milestones land:
 - `roton-moe` — Top-K expert routing, hot-expert residency cache, online domain expert pruning
-- `roton-server` — OpenAI (`/v1/chat/completions`) & Anthropic (`/v1/messages`) API + Coding Agent KV prefix parking
+- `roton-server` — Extract the existing CLI HTTP server and add multi-session cache management / tool support
 - `roton-cluster` — Heterogeneous multi-Mac Thunderbolt clustering (mDNS discovery + weighted sharding + TB5 RDMA)
 
 Read the full technical design in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** and milestone plan in **[docs/ROADMAP.md](docs/ROADMAP.md)**.

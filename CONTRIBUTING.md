@@ -2,6 +2,10 @@
 
 Thank you for your interest in contributing to `roton`!
 
+## Try it without building
+
+Start with the [release-binary quick start](README.md#quick-start). No model download is needed for `roton info` and `roton bench`. [First-run feedback](https://github.com/chainhelen/roton/issues/new?template=first-run.yml) can be a successful run, a failed installation, or a task that roton does not help with. A full benchmark suite is optional.
+
 ## Development Prerequisites
 
 - Apple Silicon Mac (`M1`–`M5`) running macOS 13+ (macOS 26+ to test Metal 4 / MPP `matmul2d`)

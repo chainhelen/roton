@@ -1,5 +1,9 @@
 # Validation scope
 
+## v0.6.0 first-run checks
+
+The [first-run report](FIRST_RUN.md) records a checksum-verified public release installation, the README's no-model GPU benchmark, and a Qwen3-0.6B response on an M5 Pro / macOS 26.6.2. It also checks two terminal chat turns and five HTTP text/stream requests, with nonzero cached-token counters after the initial request. [Raw output and responses](benchmarks/v0.6.0-first-run.json) include binary/model hashes. This is smoke coverage on one machine, not a repeated performance comparison or a general model-accuracy claim.
+
 ## v0.5.0 release checks
 
 The public macOS arm64 archive was installed through `install.sh`, with its `SHA256SUMS` verified, on an Apple M5 Pro / macOS 26.6.2. The release binary reports version 0.5.0 and selects MPP on this machine. [CI](https://github.com/chainhelen/roton/actions/runs/46414027883) and [release packaging](https://github.com/chainhelen/roton/actions/runs/46414028136) passed for commit `53083bb74523137413bdd685af0d02ae1c7d18ee`.

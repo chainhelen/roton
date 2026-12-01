@@ -1,35 +1,106 @@
 <div align="center">
 
-# roton — Apple Silicon 上的 Rust + Metal 大模型推理引擎
+# roton — Apple Silicon 上的 Rust + Metal 推理引擎
 
-**单个二进制文件，在 Mac 上运行 GGUF 模型。**
+**跑一个 GGUF 模型，比较 Metal 算子，沿着 Rust 源码看懂推理。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE-MIT)
-[![Platform: Apple Silicon](https://img.shields.io/badge/Platform-Apple%20Silicon%20(M1--M5)-black.svg)](#硬件自动分流)
+[![Platform: Apple Silicon](https://img.shields.io/badge/Platform-Apple%20Silicon-black.svg)](#硬件自动分流)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](Cargo.toml)
 
-<br><br>
-<img src="docs/assets/m5-benchmark.svg" alt="roton Apple M5 Pro Metal 4 MPP vs Metal 3 实测" width="840">
+[开始试用](#快速开始) · [实测与边界](#实测性能) · [反馈首次体验](https://github.com/chainhelen/roton/issues/new?template=first-run.yml)
 
 </div>
 
----
+`roton` 是面向 **Rust、GGUF 与 Apple GPU 内核开发者**的实验性推理引擎。它将模型权重内存映射到 Metal 缓冲区，提供 macOS arm64 单文件程序；没有外部 Rust crate 依赖，运行不需要安装 Rust、Python 或 Xcode。
 
-`roton` 是面向 Apple Silicon Mac 的实验性本地 LLM 推理引擎，基于 **Rust 与 Metal**，将 GGUF 权重内存映射至 Metal 缓冲区。提供预编译 macOS arm64 二进制，无需 Cargo、Rust、Python、Xcode 或系统库外的运行依赖。
+- **跟踪完整路径**：从 [GGUF 加载](crates/roton-core/src)，到[模型执行](crates/roton-metal/src/gguf_runner.rs)，再到 [GPU 算子](crates/roton-metal/shaders)。
+- **在自己的 Mac 上做实验**：比较 Metal 3 与可用的 Metal 4 / MPP 路径，再运行真实模型，观察量化权重 Decode 和分块 Prefill。
+- **使用现有命令**：`run`、交互式 `chat` 和本地文本 HTTP/SSE `serve`。v0.6.0 增加了 GEMV 优化，以及聊天和服务中的内存 KV 前缀复用。
 
-v0.5.0 新增 **`roton serve` 文本生成 HTTP 服务**，提供 OpenAI `/v1/chat/completions` 与 Anthropic `/v1/messages` 形状的接口及 SSE 流式响应，并提供一行安装脚本。服务当前只实现文本 API 的子集，**尚不支持工具调用，未验证 Claude Code / OpenCode 的完整工作流**。请求示例见 [HTTP 使用说明](docs/HTTP_SERVER.md)。
+## 快速开始
 
-已支持稠密 Qwen2 / Qwen2.5、Qwen3 和 llama GGUF，温度与 top-p 采样，以及交互式 `roton chat`。Metal 3 / Metal 4 MPP 分块 Prefill 可用 `--prefill-batch 64` 启用；`roton run` 默认仍按 token 顺序处理。
+### 1. 先测 GPU，不用下载模型
 
-第一版聚焦单机推理；**第二版计划通过雷电连接多台 Mac，联合内存运行更大的模型**。MoE 专家统计和裁剪属于研究方向，尚未实现。
+在 **Apple Silicon Mac** 上安装发布程序，运行内置算子测试：
 
-> 名称取自朗道超流理论中的准粒子 *roton（旋子）*——寓意 Token 在统一内存中零阻力高速流动。
+```sh
+curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+roton bench 2048 2048 2048
+```
 
-> 计时说明：当前 CLI 的 decode 吞吐按 prefill 之后的实际 forward 次数统计（包含预测停止 token 的步骤），不包含流式输出耗时。第一个输出 token 在 prefill 中预测。
+安装脚本校验发布包 SHA256。`info` 显示芯片和后端，`bench` 显示 GEMM 耗时、TFLOPS 和量化 GEMV 带宽；只有相应管线可用时才显示 MPP 结果。这些是算子指标，不是聊天生成速度，也不是其他引擎的对照成绩。
 
-## 实测性能（Apple M5 Pro · Apple10 · macOS 26）
+[v0.6.0 已跑通的命令输出与测试条件](docs/FIRST_RUN.md)。构建目标为 macOS 13+；CI 覆盖 macOS 15，本次真实模型验证使用 macOS 26，其他机器仍需要用户测试。
+
+### 2. 得到第一条模型回答
+
+下载 Qwen3-0.6B Q4_K_M（约 **397 MB**），执行一条短请求：
+
+```sh
+curl -fL --retry 2 -o Qwen3-0.6B-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf
+roton run Qwen3-0.6B-Q4_K_M.gguf \
+  "Reply with one sentence explaining what a GPU does. /no_think" \
+  --chat --temp 0 --max-tokens 128 --max-ctx 512 --prefill-batch 64
+```
+
+这个小模型用于验证安装和文本生成。本次返回了一个空的 `<think>` 块，以及以 “A GPU is a powerful computing device…” 开头的完整句子。不同后端和版本可能改变输出与速度。[首次运行记录](docs/FIRST_RUN.md)包含模型哈希、完整回答和日志。
+
+继续对话可运行 `roton chat Qwen3-0.6B-Q4_K_M.gguf --prefill-batch 64`，输入 `/clear` 清空上下文，`/exit` 退出。需要 HTTP 文本接口时，见[服务启动与 curl 示例](docs/HTTP_SERVER.md)。
+
+**试过以后，欢迎[告诉我们你想做什么、实际发生了什么、是否还会再用](https://github.com/chainhelen/roton/issues/new?template=first-run.yml)。** 安装失败和不支持的机器同样值得反馈，不必先跑完整套性能测试。
+
+<details>
+<summary>手动安装、PATH 与源码构建</summary>
+
+```sh
+(
+set -eu
+mkdir -p /tmp/roton-install "$HOME/.local/bin"
+cd /tmp/roton-install
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/roton-macos-arm64.tar.gz
+curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+tar -xzf roton-macos-arm64.tar.gz
+install -m 755 roton "$HOME/.local/bin/roton"
+)
+export PATH="$HOME/.local/bin:$PATH"
+roton info
+```
+
+将 PATH 那行加入 `~/.zshrc` 后，新终端也可使用。发布包尚未经过 Apple 公证；如 macOS 拦截，请在“隐私与安全性”中审核，不要关闭系统安全检查。
+
+只有源码构建需要 Rust 和 Apple Command Line Tools：
+
+```sh
+git clone https://github.com/chainhelen/roton
+cd roton
+cargo build --release --locked
+./target/release/roton info
+```
+
+</details>
+
+## 实测性能
+
+| 证据 | 版本 | 能说明什么 |
+|---|---|---|
+| [首次运行验证与原始输出](docs/FIRST_RUN.md) | v0.6.0 | 在一台 M5 Pro 上完成发布包安装、算子测试、Qwen3-0.6B 回答、聊天前缀复用及文本 HTTP/SSE 冒烟验证。 |
+| [Qwen3-1.7B 重复 Prefill 测量](docs/QWEN3_BENCHMARKS.md) | v0.5.0 | 30 次测量，三个输入长度，MPP 相对 roton 自身 Metal 3 路径为 1.18–1.49×。 |
+| [固定版本 llama.cpp 对照](docs/REFERENCE_BENCHMARKS.md) | v0.3.0 | 受测 SmolLM2 模型中，llama.cpp 的模型侧 Prefill 和 Decode 更快；不能用于判断 v0.6.0。 |
+
+<img src="docs/assets/m5-benchmark.svg" alt="标明版本的 roton 实测：v0.6.0 算子冒烟与 v0.5.0 Qwen3 Prefill，均为自身路径比较" width="840">
+
+图中区分了算子吞吐与模型 Prefill，并分别标注版本。**尚无已验证的 v0.6.0 相对 llama.cpp 或 MLX 的性能优势。** CLI Decode 速度按 Prefill 后的 forward 步数计算，不包含流式输出耗时。
+
+<details>
+<summary>历史模型测试表</summary>
+
 
 ### Qwen2.5 与 Qwen3 端到端冒烟实测（`v0.4.0`）
 
@@ -43,7 +114,7 @@ Apple M5 Pro（48 GiB，macOS 26），零拷贝 `mmap` → Metal，`--chat`（Ch
 | **Qwen3-0.6B**（`qwen3`，28 层，`q_dim=2048`，QK-Norm） | 21 tok | **Metal 4 MPP batch 64** | **78.71 ms（266.8 tok/s）** | **101.1 steps/s** | 原生 `<think>` 推理输出通过 |
 
 
-### Qwen3-1.7B 重复实测（`v0.6.0` 发布程序）
+### Qwen3-1.7B 重复实测（历史 `v0.5.0` 发布程序）
 
 Q4_K_M，原始文本提示，batch 64；每种配置预热一次，再取五次测量中位数：
 
@@ -71,72 +142,7 @@ Q4_K_M，原始文本提示，batch 64；每种配置预热一次，再取五次
 
 新增[固定版本 llama.cpp Metal 对照](docs/REFERENCE_BENCHMARKS.md)，在相同模型和提示词上同时测量 Decode 与整条命令耗时。**本轮所有配置中，llama.cpp 的模型侧 Prefill 和 Decode 都更快。** 五种配置在三个输入上的 32-token 输出文本一致，但这不代表一般性的整模型对齐。
 
-### 算子微基准（`roton bench`，运行时编译 MSL + CPU 参考校验）
-
-| 计算阶段 / 算子路径 | 规模 | GPU 耗时 | 实测算力 / 带宽 | 加速比 | 精度校验 |
-|---|---|---:|---:|---:|---:|
-| Prefill · Metal 3 (`simdgroup_matrix`, M1–M5 通用) | 2048 × 2048 × 2048 | 4.08 ms | 4.21 TFLOPS | 1.00× | CPU 基准 |
-| **Prefill · Metal 4 / MPP FP16 (`matmul2d`)** | 2048 × 2048 × 2048 | **1.06 ms** | **16.14 TFLOPS** | **3.84×** | `6.26e-7` |
-| **Prefill · Metal 4 / MPP W8A16 (`half × int8`)** | 2048 × 2048 × 2048 | **1.07 ms** | **16.12 TFLOPS** | **3.83×** | `< 1e-2` |
-| **Decode · `Q4_0` GEMV（统一内存）** | 14336 × 4096 | **0.121 ms** | **273.6 GB/s** | — | `< 1e-4` |
-| **Decode · `Q8_0` GEMV（`float4` 向量化）** | 14336 × 4096 | **0.246 ms** | **253.9 GB/s** | +62% | `< 1e-4` |
-| **Decode · `Q4_K` GEMV（8-lane 块内并行）** | 14336 × 4096 | **0.139 ms** | **237.4 GB/s** | +81% | `< 1e-4` |
-| **Decode · `Q6_K` GEMV（8-lane 块内并行）** | 14336 × 4096 | **0.209 ms** | **231.0 GB/s** | +43% | `< 1e-4` |
-
-## 快速开始
-
-一行安装预编译 `macos-arm64` 单二进制（自动校验 `SHA256SUMS`，无需 Rust/Python/Xcode）：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-roton info
-```
-
-安装脚本不包含模型。按下方步骤下载模型后即可运行；需要 HTTP 文本接口时，见[模型下载、启动服务与 curl 请求示例](docs/HTTP_SERVER.md)。
-
-### 手动下载或源码编译
-
-Apple Silicon Mac 可以直接下载二进制，**不需要 Cargo、Rust 或 Xcode**。构建目标为 macOS 13+；CI 在 macOS 15 上验证，真实模型推理在 macOS 26 上验证。
-
-```bash
-(
-set -eu
-mkdir -p /tmp/roton-install "$HOME/.local/bin"
-cd /tmp/roton-install
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/roton-macos-arm64.tar.gz
-curl -fLO https://github.com/chainhelen/roton/releases/download/v0.6.0/SHA256SUMS
-shasum -a 256 -c SHA256SUMS
-# 仅在校验通过后继续
-tar -xzf roton-macos-arm64.tar.gz
-install -m 755 roton "$HOME/.local/bin/roton"
-)
-export PATH="$HOME/.local/bin:$PATH"
-roton info
-```
-
-将 PATH 那行加入 `~/.zshrc` 后，新终端也可直接使用 `roton`。发布包暂未经过 Apple 公证；如 macOS 拦截，请按系统提示在“隐私与安全性”中审核，不建议关闭系统安全检查。
-
-下载示例模型并运行：
-
-```bash
-curl -fL -o SmolLM2-135M-Instruct-Q8_0.gguf \
-  https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
-roton run SmolLM2-135M-Instruct-Q8_0.gguf \
-  "The capital of France is" --max-tokens 64 --max-ctx 256
-roton bench 2048 2048 2048
-```
-
-### 开发者：从源码构建
-
-仅修改源码时需要 Rust 和 Apple Command Line Tools。
-
-```bash
-git clone https://github.com/chainhelen/roton
-cd roton
-cargo build --release --locked
-./target/release/roton info
-```
+</details>
 
 ## 当前支持范围与限制（`v0.6.0`）
 
@@ -146,9 +152,9 @@ cargo build --release --locked
   - 支持零拷贝 `mmap` → Metal `newBufferWithBytesNoCopy`、内置 GGUF BPE / SentencePiece 分词器及单 Command Buffer 逐 Token GPU 执行。
 - **当前限制**：
   - **HTTP 服务仅支持文本子集**：工具定义、工具结果和图片不受支持，未支持字段可能被静默忽略；达到 token 上限时的停止原因尚未准确区分。不能据此宣称完整兼容编程 Agent。
-  - `roton chat` 每轮重新 Prefill 历史记录，尚未跨轮复用 KV 前缀。
+  - `roton chat` 和 `roton serve` 已支持内存中的公共 token 前缀复用。服务串行处理请求，共用一份缓存，没有按用户划分的会话槽位，也不持久化到磁盘；终端聊天的 `/clear` 和服务重启会清空相应缓存。
   - **默认按 token 顺序 Prefill**；可选分块 FP16 路径会改变数值舍入，部分输入的生成结果可能不同。
-  - **MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器、工具调用和跨请求 KV 前缀缓存仍在路线图阶段。
+  - **MoE（`Qwen3.6` / `LFM2.5`）、GLM-5.x** 原生运行器、工具调用及多会话 KV 缓存管理仍在路线图阶段。
 
 ## 分块 Prompt Prefill
 

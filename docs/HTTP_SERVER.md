@@ -1,4 +1,4 @@
-# Local text-generation HTTP quick start (v0.5.0)
+# Local text-generation HTTP quick start (v0.6.0)
 
 `roton serve` runs one GGUF model locally. It implements a text-only subset of OpenAI Chat Completions and Anthropic Messages, with JSON and SSE responses. This is an experimental API, not verified end-to-end Claude Code or OpenCode support.
 
@@ -49,8 +49,10 @@ Both endpoints accept `stream: true` or `false`. Qwen3 may emit thinking text; a
 
 - Text messages, a system prompt, `max_tokens`, `temperature`, `top_p`, `seed` and `stream` are parsed. `max_completion_tokens` is also accepted. Send the loaded model ID from `/v1/models`; this is a single-model server, not a model router.
 - Tool definitions, tool calls, tool results, images, structured-output constraints and custom stop sequences are not implemented. Unsupported fields/blocks may be silently ignored rather than rejected.
-- v0.5.0 reports `stop` / `end_turn` even when generation reaches the token limit. Do not use those fields to infer that an answer is complete.
-- Requests run serially and re-prefill their history. Persistent KV reuse across requests is not implemented.
+- v0.6.0 reports `stop` / `end_turn` even when generation reaches the token limit. Do not use those fields to infer that an answer is complete.
+- Requests run serially. v0.6.0 reuses a common token prefix from one in-memory KV cache across requests, including requests to either endpoint. This is not a separate cache per user or conversation, and it is lost on restart. Logs print the cached token count; it is not currently exposed in the JSON usage fields. Multi-session cache management and disk persistence are not implemented.
 - No API-key authentication is enforced. The examples bind to loopback for local use; an `ANTHROPIC_API_KEY` environment variable does not add authentication.
 
 Basic text/SSE smoke checks are separate from SDK compatibility, tool execution and model-quality evaluation. The CLI's printed Claude Code command does not demonstrate those workflows.
+
+[v0.6.0 first-run checks](FIRST_RUN.md) record JSON/SSE responses and cache counters on Qwen3-0.6B. The earlier Qwen3-1.7B endpoint checks used v0.5.0; see [validation history](VALIDATION.md).

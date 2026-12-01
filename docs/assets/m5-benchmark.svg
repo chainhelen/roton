@@ -1,70 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="356" viewBox="0 0 880 356" role="img" aria-label="roton v0.6 Apple M5 Pro Metal 4 MPP and memory bandwidth benchmarks">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0d1117"/>
-      <stop offset="100%" stop-color="#161b22"/>
-    </linearGradient>
-    <linearGradient id="mppGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#f97316"/>
-      <stop offset="100%" stop-color="#fb923c"/>
-    </linearGradient>
-    <linearGradient id="m3Grad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#60a5fa"/>
-    </linearGradient>
-    <linearGradient id="bwGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#34d399"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="410" viewBox="0 0 960 410" role="img" aria-labelledby="title desc">
+  <title id="title">roton: versioned Metal 4 MPP measurements on Apple M5 Pro</title>
+  <desc id="desc">v0.6.0 single-invocation 2048 cubed GEMM smoke: Metal 3 3.94 TFLOPS, MPP 16.27 TFLOPS, 4.12 times as reported by the CLI. This is not a repeated performance study. Qwen3-1.7B Q4_K_M prefill on v0.5.0: Metal 3 1575.33 milliseconds, MPP 1059.28 milliseconds, 1.49 times faster for 453 raw prompt tokens, median of five measurements after a warmup. These compare paths within roton, not other inference engines.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .muted { fill: #a9b5c6; font-size: 13px; }
+    .label { fill: #e8edf5; font-size: 15px; }
+    .number { fill: #f7fafc; font-size: 16px; font-weight: 700; }
+  </style>
+  <rect width="960" height="410" rx="16" fill="#0d1117"/>
+  <text x="30" y="41" fill="#f7fafc" font-size="25" font-weight="700">roton / Rust + Metal inference</text>
+  <text x="30" y="67" class="muted">Measured on Apple M5 Pro · 48 GiB unified memory · macOS 26</text>
 
-  <rect x="0" y="0" width="880" height="356" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.2"/>
+  <rect x="30" y="89" width="438" height="242" rx="12" fill="#161e2b" stroke="#303d50"/>
+  <text x="50" y="119" fill="#f7fafc" font-size="18" font-weight="600">v0.6.0 GEMM smoke check</text>
+  <text x="50" y="140" class="muted">2048 × 2048 × 2048 · higher throughput is better</text>
+  <text x="50" y="168" class="label">Metal 3</text>
+  <text x="440" y="168" text-anchor="end" class="number">3.94 TFLOPS</text>
+  <rect x="50" y="178" width="84.8" height="22" rx="4" fill="#609dff"/>
+  <text x="50" y="227" class="label">Metal 4 / MPP FP16</text>
+  <text x="440" y="227" text-anchor="end" class="number">16.27 TFLOPS</text>
+  <rect x="50" y="237" width="350" height="22" rx="4" fill="#ffad66"/>
+  <text x="50" y="296" fill="#ffbd87" font-size="21" font-weight="700">4.12×</text>
+  <text x="124" y="296" class="muted">one invocation · 10 timed iterations</text>
 
-  <!-- Header -->
-  <text x="32" y="40" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700">roton v0.6 — Apple M5 Pro (Apple10 · macOS 26) Benchmarks</text>
-  <text x="32" y="62" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Pure Rust · 0 external crates · 0 Python · 0 Xcode · Metal 4 MPP + 273 GB/s Decode GEMV + KV Prefix Cache</text>
+  <rect x="492" y="89" width="438" height="242" rx="12" fill="#161e2b" stroke="#303d50"/>
+  <text x="512" y="119" fill="#f7fafc" font-size="18" font-weight="600">Qwen3-1.7B Q4_K_M prefill</text>
+  <text x="512" y="140" class="muted">453 prompt tokens · lower latency is better</text>
+  <text x="512" y="168" class="label">Metal 3 · batch 64</text>
+  <text x="902" y="168" text-anchor="end" class="number">1575.33 ms</text>
+  <rect x="512" y="178" width="350" height="22" rx="4" fill="#609dff"/>
+  <text x="512" y="227" class="label">Metal 4 / MPP · batch 64</text>
+  <text x="902" y="227" text-anchor="end" class="number">1059.28 ms</text>
+  <rect x="512" y="237" width="235.3" height="22" rx="4" fill="#ffad66"/>
+  <text x="512" y="296" fill="#ffbd87" font-size="21" font-weight="700">1.49×</text>
+  <text x="586" y="296" class="muted">v0.5.0 · median of 5 after 1 warmup</text>
 
-  <!-- Left Panel: Prefill Compute -->
-  <rect x="32" y="84" width="396" height="218" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-  <text x="50" y="110" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Prefill: Metal 3 vs Metal 4 / MPP (matmul2d)</text>
-
-  <text x="50" y="136" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">FP16 GEMM (2048³)</text>
-  <rect x="50" y="143" width="76" height="17" rx="4" fill="url(#m3Grad)"/>
-  <text x="134" y="155" fill="#c9d1d9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">4.21 TFLOPS (Metal 3)</text>
-  <rect x="50" y="164" width="292" height="20" rx="4" fill="url(#mppGrad)"/>
-  <text x="58" y="178" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">16.14 TFLOPS · 3.84× speedup</text>
-
-  <text x="50" y="206" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Qwen3-1.7B Q4_K_M Prefill (batch 64)</text>
-  <rect x="50" y="213" width="84" height="17" rx="4" fill="url(#m3Grad)"/>
-  <text x="142" y="225" fill="#c9d1d9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">30.9 tok/s (Metal 3)</text>
-  <rect x="50" y="234" width="275" height="20" rx="4" fill="url(#mppGrad)"/>
-  <text x="58" y="248" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">101.3 tok/s · 3.27× vs Metal 3</text>
-
-  <text x="50" y="280" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">SmolLM2-135M (453 tok): 3,425 tok/s MPP (33.5× vs seq)</text>
-
-  <!-- Right Panel: Decode Bandwidth & Real Model Decode -->
-  <rect x="452" y="84" width="396" height="218" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-  <text x="470" y="110" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Decode GEMV Bandwidth (14336 × 4096)</text>
-
-  <text x="470" y="136" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Q4_0</text>
-  <rect x="518" y="124" width="290" height="16" rx="4" fill="url(#bwGrad)"/>
-  <text x="526" y="136" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">273.6 GB/s (0.121 ms)</text>
-
-  <text x="470" y="164" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Q8_0</text>
-  <rect x="518" y="152" width="269" height="16" rx="4" fill="url(#bwGrad)"/>
-  <text x="526" y="164" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">253.9 GB/s (+62%)</text>
-
-  <text x="470" y="192" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Q4_K</text>
-  <rect x="518" y="180" width="252" height="16" rx="4" fill="url(#bwGrad)"/>
-  <text x="526" y="192" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">237.4 GB/s (+81%)</text>
-
-  <text x="470" y="220" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Q6_K</text>
-  <rect x="518" y="208" width="245" height="16" rx="4" fill="url(#bwGrad)"/>
-  <text x="526" y="220" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">231.0 GB/s (+43%)</text>
-
-  <text x="470" y="256" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">Qwen3-1.7B Q4_K_M Decode: 71.8 → 107–122 steps/s</text>
-  <text x="470" y="278" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">SmolLM2-135M: 353 tok/s  ·  Qwen2.5-0.5B: 199 steps/s</text>
-
-  <!-- Footer ribbon -->
-  <text x="32" y="330" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">OpenAI (/v1/chat/completions) &amp; Anthropic (/v1/messages) SSE server · Persistent multi-turn KV prefix cache</text>
+  <text x="30" y="363" class="muted">Comparisons within roton. Model prefill excludes startup and loading. See linked raw logs and commands.</text>
+  <text x="30" y="386" class="muted">Single-machine measurements; clocks and desktop load uncontrolled. Kernel speed is not model speed.</text>
 </svg>
