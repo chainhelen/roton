@@ -4,6 +4,38 @@ Checked on December 1, 2026 using the **public release binary**, installed into 
 
 This records the README's first-use path. It is a smoke check on one machine, not a repeated performance study or a comparison with another engine. [Full raw output, responses and hashes](benchmarks/v0.6.0-first-run.json).
 
+## One-command demo
+
+The README now offers `curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/try.sh | sh`.
+This script runs the existing **v0.6.0 release**, not a newly built engine. It pins
+the release archive, executable and model SHA256 values, keeps verified files in
+a cache directory, and writes a local `last-run.txt`. No telemetry is sent, shell
+profiles are unchanged, and model generation works without PATH configuration.
+
+Checked on December 1, 2026, on the same M5 Pro/macOS 26.6.2:
+
+- **Empty cache:** downloaded the release and approximately 397 MB model from
+  their public URLs, verified hashes, and generated the complete answer below.
+- **Repeat run:** reused both verified files and generated the same answer.
+- **`--gpu-only`, separate empty cache:** downloaded just the approximately
+  360 KB release archive, ran GEMM/GEMV benchmarks, and created no model file.
+- **Eight fixture-based checks:** download/corruption failures, cached reruns,
+  paths with spaces and quotes, GPU-only mode, generation errors, invalid
+  platforms/options and concurrent-run locking. These use tiny files and no
+  network, and run on Linux and macOS in CI.
+
+[Demo output, checksums and validation record](benchmarks/v0.6.0-demo.json).
+The [README illustration](assets/first-answer.svg) reproduces the model output
+from this run, including its empty thinking block; it omits diagnostic lines.
+It is a rendered transcript, not a screenshot or a quality/performance claim.
+
+The default cache is `~/Library/Caches/roton/demo/v0.6.0`. Override
+`ROTON_DEMO_DIR` when invoking the script to choose another location. The report
+contains the latest run only. Review it before copying it into a first-run issue;
+the script does not submit feedback for you. Delete the cache directory to remove
+the demo. `--help` lists the options. The existing `install.sh` remains available
+for installing the executable into your usual shell PATH.
+
 ## GPU check without model weights
 
 ```sh

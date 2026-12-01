@@ -7,6 +7,19 @@ on:
     branches: [main]
 
 jobs:
+  check-demo:
+    name: Demo download and cache checks (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check POSIX shell syntax
+        run: sh -n try.sh
+      - name: Exercise verified downloads, cache reuse and failures
+        run: python3 scripts/test_try.py -v
+
   check-macos:
     name: Build & Test (macOS Apple Silicon)
     runs-on: macos-15

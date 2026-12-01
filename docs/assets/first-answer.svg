@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="332" viewBox="0 0 960 332" role="img" aria-labelledby="title desc">
+  <title id="title">One command, one local answer with roton</title>
+  <desc id="desc">Actual output from the v0.6.0 one-command demo, checked on December 1, 2026 on Apple M5 Pro with Qwen3-0.6B Q4_K_M. The model emits an empty thinking block, then: A GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data. Diagnostic lines are omitted. This is a first-run example, not a quality or performance comparison.</desc>
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .small { fill: #aab7cb; font-size: 13px; }
+    .output { fill: #edf4ff; font-size: 18px; }
+  </style>
+  <rect width="960" height="332" rx="16" fill="#0d1117"/>
+  <path d="M16 0H944Q960 0 960 16V48H0V16Q0 0 16 0" fill="#192232"/>
+  <circle cx="25" cy="24" r="5" fill="#f7768e"/>
+  <circle cx="45" cy="24" r="5" fill="#e0af68"/>
+  <circle cx="65" cy="24" r="5" fill="#9ece6a"/>
+  <text x="88" y="29" class="small">roton v0.6.0 · a local answer on Apple Silicon</text>
+  <text x="28" y="82" fill="#8ee7c6" font-size="14">$ curl -fsSL https://raw.githubusercontent.com/chainhelen/roton/main/try.sh | sh</text>
+  <text x="28" y="112" class="small">Qwen3-0.6B Q4_K_M · verified downloads · reused on the next run</text>
+  <text x="28" y="151" fill="#aab7cb" font-size="15">&lt;think&gt;</text>
+  <text x="28" y="181" fill="#aab7cb" font-size="15">&lt;/think&gt;</text>
+  <text x="28" y="219" class="output">A GPU is a powerful computing device that accelerates complex tasks</text>
+  <text x="28" y="248" class="output">by parallelizing the processing of data.</text>
+  <path d="M28 273H932" stroke="#2b3648"/>
+  <text x="28" y="300" class="small">Recorded on M5 Pro · 2026-12-01 · output excerpt, diagnostic lines omitted</text>
+  <text x="28" y="320" class="small">First download: ~397 MB model + ~360 KB release archive. Results vary by model/backend.</text>
+</svg>

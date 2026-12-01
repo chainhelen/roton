@@ -1,0 +1,40 @@
+{
+  "checked_date": "2026-12-01",
+  "kind": "First-use smoke checks; no comparison or repeated performance study",
+  "script_sha256": "3b5b4f3d80e3cbae2ad3cb0de40449d2af729ee1dbd8448f2aace380d9423e93",
+  "release": "v0.6.0",
+  "release_archive_sha256": "094ba70c9e759f2eea8578f74a83678bd68932311c4a82ee8145e78b73914755",
+  "binary_sha256": "ca946f29259a96f422090e534156e2870386b34f56affc6672e6665b869ab152",
+  "model_revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+  "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+  "model_bytes": 396705472,
+  "device": "Apple M5 Pro; 48 GiB; macOS 26.6.2",
+  "cold": {
+    "command": "ROTON_DEMO_DIR=\"$DEMO_CACHE\" sh try.sh",
+    "exit_code": 0,
+    "stdout": "roton v0.6.0 demo | Apple Silicon | model\nCache: $DEMO_CACHE\n[1/3] Downloading release (about 360 KB)...\nroton 0.6.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)\n[2/3] Downloading Qwen3-0.6B-Q4_K_M.gguf (about 397 MB, cached for reuse)...\n[3/3] Asking: Reply with one sentence explaining what a GPU does. /no_think\n\n<think>\n\n</think>\n\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\n\nDemo complete. Local report (nothing uploaded): $DEMO_CACHE/last-run.txt\n\nContinue chatting:\n  '$DEMO_CACHE/roton' chat '$DEMO_CACHE/Qwen3-0.6B-Q4_K_M.gguf' --prefill-batch 64\n\nShare a result or blocker (review the local report first):\n  https://github.com/chainhelen/roton/issues/new?template=first-run.yml\n",
+    "diagnostics": [
+      "[roton] prefill: 22 tok (333.9 tok/s) | generated: 24 tok | decode: 24 steps (210.2 steps/s)",
+      "[roton] prefill backend: Metal 4 / MPP FP16 (matmul2d) | batch: 64 | scratch: 19.68 MiB | prefill: 65.89 ms"
+    ]
+  },
+  "cached": {
+    "command": "ROTON_DEMO_DIR=\"$DEMO_CACHE\" sh try.sh",
+    "exit_code": 0,
+    "stdout": "roton v0.6.0 demo | Apple Silicon | model\nCache: $DEMO_CACHE\n[1/3] Using verified cached roton.\nroton 0.6.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)\n[2/3] Using verified cached Qwen3-0.6B-Q4_K_M.gguf.\n[3/3] Asking: Reply with one sentence explaining what a GPU does. /no_think\n\n<think>\n\n</think>\n\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\n\nDemo complete. Local report (nothing uploaded): $DEMO_CACHE/last-run.txt\n\nContinue chatting:\n  '$DEMO_CACHE/roton' chat '$DEMO_CACHE/Qwen3-0.6B-Q4_K_M.gguf' --prefill-batch 64\n\nShare a result or blocker (review the local report first):\n  https://github.com/chainhelen/roton/issues/new?template=first-run.yml\n",
+    "report": "roton demo v0.6.0\nUTC: 2026-12-01T15:50:10Z\nMode: model\nBinary SHA256: ca946f29259a96f422090e534156e2870386b34f56affc6672e6665b869ab152\nmacOS: 26.6.2\nroton 0.6.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)\n\nModel: Qwen3-0.6B-Q4_K_M.gguf\nModel revision: 50968a4468ef4233ed78cd7c3de230dd1d61a56b\nModel SHA256: ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a\nCommand: roton run MODEL \"Reply with one sentence explaining what a GPU does. /no_think\" --chat --temp 0 --max-tokens 128 --max-ctx 512 --prefill-batch 64\n\nOutput:\n<think>\n\n</think>\n\nA GPU is a powerful computing device that accelerates complex tasks by parallelizing the processing of data.\n\nDiagnostics:\n[roton] prefill: 22 tok (336.3 tok/s) | generated: 24 tok | decode: 24 steps (209.4 steps/s)\n[roton] prefill backend: Metal 4 / MPP FP16 (matmul2d) | batch: 64 | scratch: 19.68 MiB | prefill: 65.42 ms\n\nExit status: 0\n"
+  },
+  "gpu_only": {
+    "command": "ROTON_DEMO_DIR=\"$GPU_DEMO_CACHE\" sh try.sh --gpu-only",
+    "exit_code": 0,
+    "model_files": 0,
+    "stdout": "roton v0.6.0 demo | Apple Silicon | gpu\nCache: $GPU_DEMO_CACHE\n[1/3] Downloading release (about 360 KB)...\nroton 0.6.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)\n[2/3] No model download needed.\n[3/3] Running GPU kernels...\n\n[Prefill GEMM] (2048x2048 * 2048x2048) on Apple M5 Pro (Apple10)\n  Metal 3 (simdgroup_matrix)      gpu=  4.03 ms    4.27 TFLOPS\n  Metal 4 / MPP FP16 (matmul2d)   gpu=  1.07 ms   16.06 TFLOPS  (3.76x vs M3, diff=6.26e-7)\n  Metal 4 / MPP W8A16 (int8)      gpu=  1.07 ms   16.09 TFLOPS  (3.77x vs M3)\n\n[Decode GEMV Bandwidth] (14336x4096, single-token decode)\n  Q8_0 GEMV (unified memory)      gpu= 0.292 ms   213.7 GB/s\n  Q4_0 GEMV (unified memory)      gpu= 0.144 ms   230.4 GB/s\n  Q4_K GEMV (8-lane/block)        gpu= 0.115 ms   287.8 GB/s\n  Q6_K GEMV (8-lane/block)        gpu= 0.176 ms   273.6 GB/s\n\nDemo complete. Local report (nothing uploaded): $GPU_DEMO_CACHE/last-run.txt\n\nThese are kernel timings, not model tokens/second.\n\nShare a result or blocker (review the local report first):\n  https://github.com/chainhelen/roton/issues/new?template=first-run.yml\n",
+    "report": "roton demo v0.6.0\nUTC: 2026-12-01T15:50:13Z\nMode: gpu\nBinary SHA256: ca946f29259a96f422090e534156e2870386b34f56affc6672e6665b869ab152\nmacOS: 26.6.2\nroton 0.6.0\n  GPU Device        : Apple M5 Pro\n  Apple GPU Family  : Apple10\n  Unified Memory    : 48.0 GiB (Metal residency cap: 37.4 GiB)\n  Metal 4 / MPP     : supported (macOS 26+)\n  Selected Backend  : Metal 4 / MPP FP16 (matmul2d)\n\nCommand: roton bench 2048 2048 2048\n\nOutput:\n[Prefill GEMM] (2048x2048 * 2048x2048) on Apple M5 Pro (Apple10)\n  Metal 3 (simdgroup_matrix)      gpu=  4.03 ms    4.27 TFLOPS\n  Metal 4 / MPP FP16 (matmul2d)   gpu=  1.07 ms   16.06 TFLOPS  (3.76x vs M3, diff=6.26e-7)\n  Metal 4 / MPP W8A16 (int8)      gpu=  1.07 ms   16.09 TFLOPS  (3.77x vs M3)\n\n[Decode GEMV Bandwidth] (14336x4096, single-token decode)\n  Q8_0 GEMV (unified memory)      gpu= 0.292 ms   213.7 GB/s\n  Q4_0 GEMV (unified memory)      gpu= 0.144 ms   230.4 GB/s\n  Q4_K GEMV (8-lane/block)        gpu= 0.115 ms   287.8 GB/s\n  Q6_K GEMV (8-lane/block)        gpu= 0.176 ms   273.6 GB/s\n\nDiagnostics:\n\nExit status: 0\n"
+  },
+  "fixture_tests": {
+    "command": "python3 scripts/test_try.py -v",
+    "passed": 8,
+    "uses_network": false
+  },
+  "note": "Temporary cache paths replaced with placeholders. These local-script checks used real public binary/model downloads; no Rust rebuild. Cached files are rehashed, not trusted solely by filename."
+}
