@@ -124,8 +124,10 @@ pub fn floats(bytes: &[u8], dim: usize) -> Result<Vec<f32>, String> {
         return Err("invalid hidden state length".into());
     }
     let out: Vec<_> = bytes
-        .chunks_exact(4)
-        .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| f32::from_le_bytes(*v))
         .collect();
     if out.iter().any(|x| !x.is_finite()) {
         return Err("non-finite hidden states".into());
