@@ -1,5 +1,7 @@
 mod prefill;
+mod stage;
 pub use prefill::PrefillOptions;
+pub use stage::GgufStage;
 
 use std::path::Path;
 use std::time::Instant;
@@ -112,11 +114,11 @@ pub struct GgufRunner {
     pub tokenizer: Tokenizer,
     pub cfg: DecodeModelConfig,
     emb_dtype: GgmlType,
-    emb_offset: usize,
+    emb_offset: Option<usize>,
     emb_row_bytes: usize,
     layers: Vec<LayerRefs>,
-    output_norm_off: usize,
-    lm_head: MatrixRef,
+    output_norm_off: Option<usize>,
+    lm_head: Option<MatrixRef>,
     stop_tokens: Vec<u32>,
 }
 
@@ -220,6 +222,18 @@ impl GgufRunner {
         path: P,
         max_seq_len: usize,
     ) -> Result<Self, String> {
+        Self::load_layers(ctx, path.as_ref(), max_seq_len, None)
+    }
+
+    fn load_layers(
+        ctx: &MetalContext,
+        path: &Path,
+        max_seq_len: usize,
+        selected: Option<std::ops::Range<usize>>,
+    ) -> Result<Self, String> {
+        if max_seq_len == 0 || max_seq_len > u32::MAX as usize {
+            return Err("max_seq_len must be in 1..=u32::MAX".into());
+        }
         let mapped = MappedGguf::open(path).map_err(|e| format!("failed to open GGUF: {e}"))?;
         let tcfg = mapped
             .file
@@ -227,6 +241,15 @@ impl GgufRunner {
             .ok_or_else(|| "GGUF missing standard transformer metadata keys".to_string())?;
         validate_supported_config(&tcfg)?;
 
+        let range = selected.clone().unwrap_or(0..tcfg.num_layers);
+        if range.is_empty() || range.end > tcfg.num_layers {
+            return Err(format!(
+                "invalid layer range {range:?}; model has {} layers",
+                tcfg.num_layers
+            ));
+        }
+        let first = range.start == 0;
+        let last = range.end == tcfg.num_layers;
         let tokenizer = Tokenizer::from_gguf(&mapped.file)?;
 
         let emb_tensor = mapped
@@ -245,24 +268,46 @@ impl GgufRunner {
             ));
         }
         let emb_dtype = emb_tensor.dtype;
-        let emb_offset = mapped
-            .tensor_file_offset("token_embd.weight")
-            .ok_or_else(|| "invalid token_embd.weight offset".to_string())?;
         let emb_row_bytes = emb_dtype
             .tensor_bytes(tcfg.hidden_size as u64)
             .ok_or_else(|| format!("unsupported token_embd.weight dtype {emb_dtype}"))?
             as usize;
 
-        // Tied embeddings: SmolLM2-135M-Instruct omits `output.weight` and reuses `token_embd.weight`.
-        let lm_head = if mapped.file.tensor("output.weight").is_some() {
-            require_matrix(&mapped, "output.weight")?
+        // Stage mappings contain only this range's weights. The source mapping is dropped.
+        let mapped = if selected.is_some() {
+            stage::compact_weights(mapped, range.clone(), first, last)?
         } else {
-            require_matrix(&mapped, "token_embd.weight")?
+            mapped
         };
-        let output_norm_off = require_f32_norm_offset(&mapped, "output_norm.weight")?;
+        let emb_offset = if first {
+            Some(
+                mapped
+                    .tensor_file_offset("token_embd.weight")
+                    .ok_or_else(|| "invalid token_embd.weight offset".to_string())?,
+            )
+        } else {
+            None
+        };
+        let lm_head = if last {
+            Some(require_matrix(
+                &mapped,
+                if mapped.file.tensor("output.weight").is_some() {
+                    "output.weight"
+                } else {
+                    "token_embd.weight"
+                },
+            )?)
+        } else {
+            None
+        };
+        let output_norm_off = if last {
+            Some(require_f32_norm_offset(&mapped, "output_norm.weight")?)
+        } else {
+            None
+        };
 
-        let mut layers = Vec::with_capacity(tcfg.num_layers);
-        for i in 0..tcfg.num_layers {
+        let mut layers = Vec::with_capacity(range.len());
+        for i in range.clone() {
             layers.push(LayerRefs {
                 attn_norm_off: require_f32_norm_offset(
                     &mapped,
@@ -298,12 +343,16 @@ impl GgufRunner {
         let q_dim = (tcfg.num_heads * tcfg.head_dim) as u64;
         let kv = (tcfg.num_kv_heads * tcfg.head_dim) as u64;
         let ffn = tcfg.intermediate_size as u64;
-        validate_tensor(&mapped, "token_embd.weight", &[d, vocab_size as u64])?;
-        validate_tensor(&mapped, "output_norm.weight", &[d])?;
+        if mapped.file.tensor("token_embd.weight").is_some() {
+            validate_tensor(&mapped, "token_embd.weight", &[d, vocab_size as u64])?;
+        }
+        if last {
+            validate_tensor(&mapped, "output_norm.weight", &[d])?;
+        }
         if mapped.file.tensor("output.weight").is_some() {
             validate_tensor(&mapped, "output.weight", &[d, vocab_size as u64])?;
         }
-        for i in 0..tcfg.num_layers {
+        for i in range.clone() {
             for (suffix, dims) in [
                 ("attn_q.weight", vec![d, q_dim]),
                 ("attn_k.weight", vec![d, kv]),
@@ -350,7 +399,7 @@ impl GgufRunner {
             vocab_size,
             hidden_size: tcfg.hidden_size,
             intermediate_size: tcfg.intermediate_size,
-            num_layers: tcfg.num_layers,
+            num_layers: range.len(),
             num_heads: tcfg.num_heads,
             num_kv_heads: tcfg.num_kv_heads,
             head_dim: tcfg.head_dim,
@@ -406,15 +455,11 @@ impl GgufRunner {
             ));
         }
 
-        let d = cfg.hidden_size;
-        let q_d = cfg.q_dim();
-        let kv_d = cfg.kv_dim();
-        let hd = cfg.head_dim();
-        let ffn = cfg.intermediate_size;
-        let scale = 1.0 / (hd as f32).sqrt();
-
         // 1. Dequantize one embedding row from the mmap file into unified memory `state.x`
-        let row_start = self.emb_offset + tok_idx * self.emb_row_bytes;
+        let row_start = self
+            .emb_offset
+            .ok_or("this stage has no input embeddings")?
+            + tok_idx * self.emb_row_bytes;
         let row_bytes = self
             .mapped
             .mmap
@@ -423,7 +468,27 @@ impl GgufRunner {
             .ok_or_else(|| "embedding row out of file bounds".to_string())?;
         dequantize_row_to_f32(self.emb_dtype, row_bytes, state.x.as_f32_slice_mut())?;
 
-        // 2. Encode all Transformer layers + LM head into a single Metal command buffer
+        self.forward_hidden_inner(ctx, state, pos, compute_logits)
+    }
+
+    fn forward_hidden_inner(
+        &self,
+        ctx: &MetalContext,
+        state: &mut DecodeState,
+        pos: usize,
+        compute_logits: bool,
+    ) -> Result<u32, String> {
+        let cfg = self.cfg;
+        if pos >= cfg.max_seq_len {
+            return Err("position exceeds context size".into());
+        }
+        let d = cfg.hidden_size;
+        let q_d = cfg.q_dim();
+        let kv_d = cfg.kv_dim();
+        let hd = cfg.head_dim();
+        let ffn = cfg.intermediate_size;
+        let scale = 1.0 / (hd as f32).sqrt();
+        // Encode local Transformer layers and, on the final stage, the LM head.
         ctx.batch_begin()?;
         let step_res: Result<(), String> = (|| {
             for (layer_idx, layer) in self.layers.iter().enumerate() {
@@ -552,13 +617,15 @@ impl GgufRunner {
                     n_rows: 1,
                     dim: d as u32,
                     eps: cfg.rms_norm_eps,
-                    w_byte_offset: self.output_norm_off,
+                    w_byte_offset: self
+                        .output_norm_off
+                        .ok_or("this stage has no output norm")?,
                 },
             )?;
 
             self.dispatch_proj(
                 ctx,
-                self.lm_head,
+                self.lm_head.ok_or("this stage has no LM head")?,
                 cfg.vocab_size,
                 d,
                 &state.x_norm,
@@ -855,6 +922,112 @@ mod tests {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out
+    }
+
+    // Turn each one-layer fixture into a three-layer model, then compare the complete
+    // logit vector across multiple positions and fresh sessions. This exercises tied
+    // embeddings, Qwen2 biases, Qwen3 QK norm and both RoPE layouts through a boundary.
+    fn assert_stage_parity(ctx: &MetalContext, source: &Path) {
+        use roton_core::gguf::MetadataValue;
+        let original = MappedGguf::open(source).unwrap();
+        let mut metadata = original.file.metadata.clone();
+        let arch = original.file.architecture().unwrap();
+        metadata.insert(format!("{arch}.block_count"), MetadataValue::U32(3));
+        let mut tensors = original.file.tensors.clone();
+        for tensor in &original.file.tensors {
+            if tensor.name.starts_with("blk.0.") {
+                for layer in [1, 2] {
+                    let mut copy = tensor.clone();
+                    copy.name = tensor.name.replacen("blk.0.", &format!("blk.{layer}."), 1);
+                    tensors.push(copy);
+                }
+            }
+        }
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend((tensors.len() as u64).to_le_bytes());
+        bytes.extend((metadata.len() as u64).to_le_bytes());
+        for (key, value) in metadata {
+            match value {
+                MetadataValue::U32(v) => push_kv_u32(&mut bytes, &key, v),
+                MetadataValue::F32(v) => push_kv_f32(&mut bytes, &key, v),
+                MetadataValue::Bool(v) => push_kv_bool(&mut bytes, &key, v),
+                MetadataValue::String(v) => push_kv_str(&mut bytes, &key, &v),
+                MetadataValue::StringArray(v) => push_kv_str_array(&mut bytes, &key, &v),
+                other => panic!("unexpected fixture metadata {other:?}"),
+            }
+        }
+        let mut data = Vec::new();
+        for t in tensors {
+            push_str(&mut bytes, &t.name);
+            bytes.extend((t.dims.len() as u32).to_le_bytes());
+            for d in &t.dims {
+                bytes.extend(d.to_le_bytes());
+            }
+            bytes.extend(t.dtype.to_u32().to_le_bytes());
+            bytes.extend((data.len() as u64).to_le_bytes());
+            let name = t
+                .name
+                .replacen("blk.1.", "blk.0.", 1)
+                .replacen("blk.2.", "blk.0.", 1);
+            data.extend(original.tensor_bytes(&name).unwrap());
+            data.resize(data.len().div_ceil(32) * 32, 0);
+        }
+        bytes.resize(bytes.len().div_ceil(32) * 32, 0);
+        bytes.extend(data);
+        let path = source.with_extension("three-layer.gguf");
+        std::fs::write(&path, bytes).unwrap();
+        let full = GgufRunner::load(ctx, &path, 8).unwrap();
+        let mut first = GgufStage::load(ctx, &path, 8, 0..1).unwrap();
+        let mut last = GgufStage::load(ctx, &path, 8, 1..3).unwrap();
+        let mut middle = GgufStage::load(ctx, &path, 8, 1..2).unwrap();
+        let mut tail = GgufStage::load(ctx, &path, 8, 2..3).unwrap();
+        assert!(GgufStage::load(ctx, &path, 8, 1..4).is_err());
+        assert_eq!(first.config().num_layers, 1);
+        assert_eq!(last.config().num_layers, 2);
+        assert!(first.weight_bytes() < full.mapped.mmap.len());
+        assert!(last.weight_bytes() < full.mapped.mmap.len());
+        assert_eq!(first.kv_bytes(), 2 * 8 * full.cfg.kv_dim() * 4);
+        assert!(first.forward(ctx, Some(1), None, 1, true).is_err());
+        assert!(last.forward(ctx, None, Some(&[0.0]), 0, true).is_err());
+        for ids in [[1, 2, 3, 2], [3, 1, 2, 1]] {
+            first.reset();
+            last.reset();
+            middle.reset();
+            tail.reset();
+            let mut reference = DecodeState::new(ctx, full.cfg).unwrap();
+            for (pos, token) in ids.into_iter().enumerate() {
+                let expected = full.forward_token(ctx, &mut reference, token, pos).unwrap();
+                assert_eq!(
+                    first.forward(ctx, Some(token), None, pos, true).unwrap(),
+                    None
+                );
+                assert_eq!(
+                    last.forward(ctx, None, Some(first.hidden()), pos, true)
+                        .unwrap(),
+                    Some(expected)
+                );
+                assert_eq!(
+                    middle
+                        .forward(ctx, None, Some(first.hidden()), pos, true)
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(
+                    tail.forward(ctx, None, Some(middle.hidden()), pos, true)
+                        .unwrap(),
+                    Some(expected)
+                );
+                assert_eq!(tail.logits(), last.logits());
+                for (a, b) in last.logits().iter().zip(reference.logits.as_f32_slice()) {
+                    assert!(
+                        (a - b).abs() < 1e-5,
+                        "{arch}: split logits differ: {a} vs {b}"
+                    );
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1243,6 +1416,7 @@ mod tests {
                 }
             }
         }
+        assert_stage_parity(&ctx, &path);
         drop(runner);
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_len(file.metadata().unwrap().len() - 1).unwrap();
@@ -1548,6 +1722,7 @@ mod tests {
                 "{arch}: KV prefix reuse diverged from cold prefill"
             );
 
+            assert_stage_parity(&ctx, &path);
             drop(runner);
             let _ = std::fs::remove_file(&path);
         }
