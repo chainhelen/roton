@@ -8,11 +8,8 @@ on:
 
 jobs:
   check-demo:
-    name: Demo download and cache checks (${{ matrix.os }})
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    name: Demo download and cache checks (Linux)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Check POSIX shell syntax
@@ -25,6 +22,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Check demo shell syntax
+        run: sh -n try.sh
+      - name: Exercise demo downloads, cache reuse and failures
+        run: python3 scripts/test_try.py -v
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
